@@ -32,6 +32,7 @@ import {
   statusLine,
   stop,
   summarizeTask,
+  toolStepLabel,
   truncateToColumns,
   WIDGET_LINE_BUDGET,
 } from "./core.js";
@@ -407,13 +408,21 @@ describe("renderWidgetLines", () => {
     expect(lines[5]).toContain("queued");
   });
 
-  it("says quiet instead of the stale tool once the child goes silent", () => {
+  it("reports quiet duration and keeps the last step (with target) once the child goes silent", () => {
     let state = admit(createState(), request("a1"), 4, 1000).state;
-    state = setStep(state, "a1", "grep", 5000);
+    state = setStep(state, "a1", "grep app/widget", 5000);
     const lines = renderWidgetLines(state, 60_000);
 
     expect(lines[1]).toContain("quiet 55s");
-    expect(lines[1]).not.toContain("grep");
+    expect(lines[1]).toContain("grep app/widget");
+  });
+
+  it("shows the step target in the right column", () => {
+    let state = admit(createState(), request("a1"), 4, 1000).state;
+    state = setStep(state, "a1", "read app/widget/BgTaskBar.tsx", 5000);
+    const lines = renderWidgetLines(state, 13_000);
+
+    expect(lines[1]).toContain("read app/widget/BgTaskBar.tsx");
   });
 
   it("leaves escape codes out when no colorize is passed", () => {
@@ -511,6 +520,38 @@ describe("truncateToColumns", () => {
 describe("summarizeTask", () => {
   it("keeps the first non-empty line and collapses inner spaces", () => {
     expect(summarizeTask("\n  找   widget\n第二行")).toBe("找 widget");
+  });
+
+  it("skips Repo:/budget boilerplate lines that fan-out prompts lead with", () => {
+    expect(
+      summarizeTask(
+        "Repo: /Users/ming.chen/work/pi-clients-worktrees/agent-help\napp 核心 — 删注释与死代码\n读 ≤ 8 个文件",
+      ),
+    ).toBe("app 核心 — 删注释与死代码");
+    expect(
+      summarizeTask("读 ≤ 8 个文件、输出 ≤ 60 行\nworker — 迁移工具面"),
+    ).toBe("worker — 迁移工具面");
+    // 单条 ≤ 条款是任务标题本身，不得被当样板跳过。
+    expect(summarizeTask("读 ≤8 个文件并写结论\n复核删除面")).toBe(
+      "读 ≤8 个文件并写结论",
+    );
+    // 「预算：」行本身即样板，即使只有一条 ≤ 条款。
+    expect(summarizeTask("预算：读 ≤ 8 个文件\nworker — 迁移工具面")).toBe(
+      "worker — 迁移工具面",
+    );
+    expect(
+      summarizeTask("cwd: /tmp/x\nworking directory: /tmp/x\n找渲染路径"),
+    ).toBe("找渲染路径");
+  });
+
+  it("strips a leading Task:/任务: label", () => {
+    expect(summarizeTask("Task: 复核删除面")).toBe("复核删除面");
+    expect(summarizeTask("任务：找渲染路径")).toBe("找渲染路径");
+  });
+
+  it("falls back to the first non-empty line when every line is boilerplate", () => {
+    expect(summarizeTask("Repo: /tmp/x\ncwd: /tmp/x")).toBe("Repo: /tmp/x");
+    expect(summarizeTask("")).toBe("");
   });
 });
 
@@ -735,6 +776,123 @@ describe("eventToTranscriptLine", () => {
 
   it("ignores unrelated events", () => {
     expect(eventToTranscriptLine({ type: "agent_end" }, 1)).toBeNull();
+  });
+});
+
+describe("toolStepLabel", () => {
+  it("names the tool plus its path target", () => {
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "read",
+        args: { path: "app/widget/BgTaskBar.tsx" },
+      }),
+    ).toBe("read app/widget/BgTaskBar.tsx");
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "edit",
+        args: { path: "server/worker/src/tools.ts" },
+      }),
+    ).toBe("edit server/worker/src/tools.ts");
+  });
+
+  it("names ls/write targets and a glob target", () => {
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "ls",
+        args: { path: "app/widget" },
+      }),
+    ).toBe("ls app/widget");
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "write",
+        args: { path: "app/widget/BgTaskBar.tsx" },
+      }),
+    ).toBe("write app/widget/BgTaskBar.tsx");
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "grep",
+        args: { glob: "app/**/*.ts" },
+      }),
+    ).toBe("grep app/**/*.ts");
+  });
+
+  it("find prefers pattern over path, and falls back to path/glob", () => {
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "find",
+        args: { pattern: "**/*.test.ts", path: "app" },
+      }),
+    ).toBe("find **/*.test.ts");
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "find",
+        args: { path: "app" },
+      }),
+    ).toBe("find app");
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "find",
+        args: { glob: "**/*.ts" },
+      }),
+    ).toBe("find **/*.ts");
+  });
+
+  it("caps a long bash command label at 48 columns", () => {
+    const label = toolStepLabel({
+      type: "tool_execution_start",
+      toolName: "bash",
+      args: { command: `make test ${"very-long-target ".repeat(8)}` },
+    });
+    expect(label).not.toBeNull();
+    expect(label?.startsWith("bash ")).toBe(true);
+    expect(visibleWidth(label ?? "")).toBeLessThanOrEqual(48);
+  });
+
+  it("takes only the first line of a bash command", () => {
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "bash",
+        args: { command: "make server-test\ncat src/main.ts" },
+      }),
+    ).toBe("bash make server-test");
+  });
+
+  it("falls back to the bare tool name when there is no usable target", () => {
+    // grep 的 pattern 是检索表达式不是路径，不进标签(与 pathOf 同口径)。
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "grep",
+        args: { pattern: "subagent" },
+      }),
+    ).toBe("grep");
+    // codemode 的代码参数不进标签。
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "codemode",
+        args: { code: "await tools.read()" },
+      }),
+    ).toBe("codemode");
+    expect(
+      toolStepLabel({ type: "tool_execution_start", toolName: "read" }),
+    ).toBe("read");
+  });
+
+  it("ignores non-tool events and nameless tool events", () => {
+    expect(toolStepLabel({ type: "agent_end", toolName: "read" })).toBeNull();
+    expect(
+      toolStepLabel({ type: "tool_execution_start", args: { path: "a.ts" } }),
+    ).toBeNull();
   });
 });
 

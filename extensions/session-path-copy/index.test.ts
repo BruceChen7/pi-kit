@@ -222,6 +222,41 @@ describe("session-path-copy", () => {
     );
   });
 
+  it("fails closed when the session persistence bindings are missing", async () => {
+    const cwd = createTempDir("session-path-copy-shape-cwd-");
+    const sessionDir = createTempDir("session-path-copy-shape-dir-");
+    const source = SessionManager.inMemory(cwd);
+    const copied: string[] = [];
+    const originalCreate = SessionManager.create;
+
+    seedConversation(source);
+
+    vi.spyOn(SessionManager, "create").mockImplementation(
+      (createCwd: string, createSessionDir?: string) =>
+        originalCreate(
+          createCwd,
+          createSessionDir ?? sessionDir,
+        ) as SessionManager,
+    );
+
+    const ctx = createCtx(source, cwd);
+
+    // pi 把内存 session 绑到文件上靠的是 persist/sessionDir 这两个私有字段。
+    // 删掉 persist，模拟将来这些字段改名或改类型。
+    delete (source as unknown as { persist?: boolean }).persist;
+
+    const result = await copyCurrentSessionPath(ctx as never, {
+      copy: (text) => copied.push(text),
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "activate-persisted-session-failed",
+    });
+    expect(copied).toHaveLength(0);
+    expect(fs.readdirSync(sessionDir)).toHaveLength(0);
+  });
+
   it("cleans up the persisted file when activation fails", async () => {
     const cwd = createTempDir("session-path-copy-activation-cwd-");
     const sessionDir = createTempDir("session-path-copy-activation-dir-");

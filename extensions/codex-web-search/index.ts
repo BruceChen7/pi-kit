@@ -1,7 +1,7 @@
-import {
-  type ExtensionAPI,
-  type ExtensionCommandContext,
-  keyHint,
+import type {
+  ExtensionAPI,
+  ExtensionCommandContext,
+  KeybindingHints,
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -127,10 +127,14 @@ export default function codexWebSearchExtension(pi: ExtensionAPI) {
       }
       return new Text(text, 0, 0);
     },
-    renderResult(result, { expanded, isPartial }, theme) {
+    renderResult(result, { expanded, isPartial }, theme, context) {
       if (isPartial) {
         const details = result.details as WebSearchProgressDetails | undefined;
-        return new Text(renderProgress(details, expanded, theme), 0, 0);
+        return new Text(
+          renderProgress(details, expanded, theme, context),
+          0,
+          0,
+        );
       }
 
       const details = result.details as
@@ -197,7 +201,7 @@ export default function codexWebSearchExtension(pi: ExtensionAPI) {
       if (!expanded) {
         text += theme.fg(
           "dim",
-          ` (${keyHint("app.tools.expand", "to expand")})`,
+          ` (${context.keyHint("app.tools.expand", "to expand")})`,
         );
         const latestDetail = formatCollapsedResultDetail(details, pageActions);
         if (latestDetail) {
@@ -860,6 +864,7 @@ function renderProgress(
   theme: {
     fg: (color: "warning" | "dim" | "muted", text: string) => string;
   },
+  keybindings: Pick<KeybindingHints, "keyHint">,
 ): string {
   const searchCount = details?.searchCount ?? 0;
   const mode = details?.mode ?? "fast";
@@ -875,7 +880,10 @@ function renderProgress(
   );
 
   if (!expanded) {
-    text += theme.fg("dim", ` (${keyHint("app.tools.expand", "to expand")})`);
+    text += theme.fg(
+      "dim",
+      ` (${keybindings.keyHint("app.tools.expand", "to expand")})`,
+    );
     if (statusEvents.length > 0) {
       text += `\n${theme.fg("dim", formatInlineQuery(statusEvents[statusEvents.length - 1], 110))}`;
     } else if (details?.latestQuery) {

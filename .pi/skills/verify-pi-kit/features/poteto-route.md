@@ -19,7 +19,6 @@ Poteto route keeps the `/poteto` routing table as data (`skills/poteto-playbooks
 ## Driving it with verify-plugin
 
 Preconditions: repository root, `npm install` done, `pi` on `PATH`, and the poteto playbooks installed (`make install-skills`). `status` only prints `routes: …` when a `poteto-playbooks/routes.json` exists under one of the three skill roots; the repo's `skills/poteto-playbooks/` source is not one of them.
-
 - Prove the extension loads:
   `node scripts/verify-plugin.mjs doctor --plugin poteto-route`
   Observable: `PASS`, no load errors.

@@ -6,9 +6,9 @@
     "pi-package"
   ],
   "peerDependencies": {
-    "@earendil-works/pi-ai": "^1.6.0",
-    "@earendil-works/pi-coding-agent": "^1.6.0",
-    "@earendil-works/pi-tui": "^1.6.0"
+    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-tui": "^1.10.0"
   },
   "pi": {
     "extensions": [
@@ -69,6 +69,7 @@
     "@jackwener/opencli": "^1.8.6",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^26.6.5",
     "husky": "^9.1.7",
     "jiti": "2.7.0",
     "linkedom": "^0.18.13",

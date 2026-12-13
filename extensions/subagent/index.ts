@@ -107,6 +107,7 @@ import {
 import { deriveSettlement, settlementMessagesFrom } from "./settlement.ts";
 import { sameSnapshot, snapshotOf } from "./state-snapshot.ts";
 import { registerAgentsCommand } from "./ui.ts";
+import { childUsageRecord } from "./usage.ts";
 
 const WIDGET_KEY = "subagent";
 const STATUS_KEY = "subagent";
@@ -752,6 +753,36 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
   };
 
+  /**
+   * 子会话的 token 与花费不进父会话的 messages，pi 1.8.0 起由
+   * `pi.appendUsage()` 单独记账，footer 的 cost 与 `/session` 才算得上子代理开销。
+   *
+   * 放在 finally：失败、超时、被 stop 的 run 也已经烧了 token。
+   * 记账失败不能把 dispose 带崩，所以自己吞掉并记日志。
+   */
+  const reportChildUsage = (
+    session: AgentSession,
+    agent: string,
+    runId: string,
+  ): void => {
+    const record = childUsageRecord({
+      stats: session.getSessionStats(),
+      provider: session.model?.provider,
+      model: session.model?.id,
+      note: `${agent} (${runId})`,
+    });
+    if (!record) return;
+
+    try {
+      pi.appendUsage(record);
+    } catch (error) {
+      log.warn("append child usage failed", {
+        runId,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
   const launch = async (runId: string): Promise<void> => {
     const run = findRun(state, runId);
     if (!run) return;
@@ -867,6 +898,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       );
       recordRun(runId, "failed");
     } finally {
+      reportChildUsage(session, run.agent, run.runId);
       sessions.delete(runId);
       disposeChild(session);
       refreshWidget();

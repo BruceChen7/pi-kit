@@ -39,6 +39,8 @@ type FakeSession = {
   steer: ReturnType<typeof vi.fn>;
   abort: ReturnType<typeof vi.fn>;
   setModel?: ReturnType<typeof vi.fn>;
+  model?: { provider: string; id: string };
+  getSessionStats?: ReturnType<typeof vi.fn>;
 };
 
 const makeSession = (
@@ -47,6 +49,17 @@ const makeSession = (
 ): FakeSession => {
   const session: FakeSession = {
     messages: [],
+    model: { provider: "test-provider", id: "test-model" },
+    getSessionStats: vi.fn(() => ({
+      tokens: {
+        input: 120,
+        output: 30,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 150,
+      },
+      cost: 0.125,
+    })),
     prompt: vi.fn(async () => {
       if (options.hang) await new Promise(() => undefined);
       session.messages.push({
@@ -65,6 +78,7 @@ const makeSession = (
 
 type FakePi = {
   appendEntry: ReturnType<typeof vi.fn>;
+  appendUsage: ReturnType<typeof vi.fn>;
   registerTool: ReturnType<typeof vi.fn>;
   registerCommand: ReturnType<typeof vi.fn>;
   on: ReturnType<typeof vi.fn>;
@@ -78,6 +92,7 @@ const makePi = (): { pi: FakePi; tools: any[] } => {
   const tools: any[] = [];
   const pi: FakePi = {
     appendEntry: vi.fn(),
+    appendUsage: vi.fn(),
     registerTool: vi.fn((tool) => tools.push(tool)),
     registerCommand: vi.fn(),
     on: vi.fn(),
@@ -211,6 +226,73 @@ describe("foreground run", () => {
     expect(result.content[0].text).toBe("auth lives in auth.ts");
     expect(result.structuredContent.status).toBe("done");
     expect(pi.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("records the child's usage on the parent session", async () => {
+    vi.mocked(createAgentSession).mockResolvedValue({
+      session: makeSession("done"),
+    } as never);
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+
+    const result = await call(
+      tools[0],
+      { action: "run", agent: "explore", task: "x", background: false },
+      makeCtx(),
+    );
+
+    expect(pi.appendUsage).toHaveBeenCalledTimes(1);
+    const [record] = pi.appendUsage.mock.calls[0];
+    expect(record).toMatchObject({
+      kind: "subagent",
+      provider: "test-provider",
+      model: "test-model",
+      usage: { totalTokens: 150, cost: { total: 0.125 } },
+    });
+    expect(record.note).toContain("explore");
+    expect(record.note).toContain(result.structuredContent.runId);
+  });
+
+  it("records usage for a failed run that had already spent tokens", async () => {
+    const session = makeSession("never settles");
+    session.prompt = vi.fn(async () => {
+      throw new Error("provider exploded");
+    });
+    vi.mocked(createAgentSession).mockResolvedValue({
+      session,
+    } as never);
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+
+    const result = await call(
+      tools[0],
+      { action: "run", agent: "explore", task: "x", background: false },
+      makeCtx(),
+    ).catch((thrown: unknown) => thrown as Error);
+
+    expect(result.message).toContain("provider exploded");
+    expect(pi.appendUsage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not record an empty usage entry when the child never ran", async () => {
+    const session = makeSession("done");
+    session.getSessionStats = vi.fn(() => ({
+      tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      cost: 0,
+    }));
+    vi.mocked(createAgentSession).mockResolvedValue({
+      session,
+    } as never);
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+
+    await call(
+      tools[0],
+      { action: "run", agent: "explore", task: "x", background: false },
+      makeCtx(),
+    );
+
+    expect(pi.appendUsage).not.toHaveBeenCalled();
   });
 
   it("surfaces a boot failure as a failed run", async () => {

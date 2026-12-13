@@ -39,11 +39,11 @@ later turns, and reloads get fresh context objects and keep notifying normally.
 The transport is picked from the **host profile** (`shared/ui-host.ts`), not by sniffing the
 environment. One host, one channel:
 
-| Profile `notifications` | Channel |
-| --- | --- |
-| `terminal` | OSC 777 (on a herdr pane: the `herdr notification show` CLI) |
-| `host-ui` | the host's own `ctx.ui.notify` — pi-web's NoticeShelf, the nsh client's toast |
-| `none` | dropped (headless `json` / `print`) |
+| Profile `notifications` | Channel                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------- |
+| `terminal`              | OSC 777 (on a herdr pane: the `herdr notification show` CLI)                  |
+| `host-ui`               | the host's own `ctx.ui.notify` — pi-web's NoticeShelf, the nsh client's toast |
+| `none`                  | dropped (headless `json` / `print`)                                           |
 
 The terminal channel writes OSC 777:
 

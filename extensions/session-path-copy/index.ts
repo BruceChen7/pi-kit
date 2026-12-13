@@ -31,11 +31,31 @@ type CopySessionPathResult =
   | { ok: true; path: string; persistedNow: boolean }
   | { ok: false; reason: string };
 
-type MutableSessionManager = {
+/**
+ * 1.10.0 的 SessionManager 只公开了 `isPersisted()` 和 `setSessionFile()`：
+ * 没有把内存 session 打开持久化的 API，也没有 sessionDir setter。这个扩展必须
+ * 在原地改活着的那个实例，所以只保留这一处私有写入，并对字段形状做运行时校验
+ * —— pi 一旦改名或改类型，就 fail closed（扩展提示失败、清掉快照），
+ * 而不是静默绑定成功却一条都不落盘。
+ */
+type PersistBindings = {
   persist: boolean;
   sessionDir: string;
   setSessionFile: (sessionPath: string) => void;
 };
+
+const PERSIST_BINDINGS_UNSUPPORTED =
+  "Session manager does not expose persistence bindings";
+
+function persistBindings(
+  sessionManager: SessionManager,
+): PersistBindings | null {
+  const candidate = sessionManager as unknown as Partial<PersistBindings>;
+  if (typeof candidate.persist !== "boolean") return null;
+  if (typeof candidate.sessionDir !== "string") return null;
+  if (typeof candidate.setSessionFile !== "function") return null;
+  return candidate as PersistBindings;
+}
 
 function showStatus(
   ctx: ExtensionContext,
@@ -109,11 +129,18 @@ export function activatePersistedSession(
     throw new Error("Session manager cannot be rebound from shortcut context");
   }
 
-  const mutableSessionManager =
-    sessionManager as unknown as MutableSessionManager;
-  mutableSessionManager.persist = true;
-  mutableSessionManager.sessionDir = path.dirname(sessionPath);
-  mutableSessionManager.setSessionFile(sessionPath);
+  const bindings = persistBindings(sessionManager);
+  if (!bindings) {
+    throw new Error(PERSIST_BINDINGS_UNSUPPORTED);
+  }
+
+  bindings.persist = true;
+  bindings.sessionDir = path.dirname(sessionPath);
+  bindings.setSessionFile(sessionPath);
+
+  if (!sessionManager.isPersisted()) {
+    throw new Error(PERSIST_BINDINGS_UNSUPPORTED);
+  }
 }
 
 function cleanupSessionFile(sessionPath: string): void {

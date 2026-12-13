@@ -69,6 +69,7 @@
     "@jackwener/opencli": "^1.8.6",
     "@sveltejs/vite-plugin-svelte": "^7.2.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^26.6.5",
     "husky": "^9.1.7",
     "jiti": "2.7.0",
     "linkedom": "^0.18.13",

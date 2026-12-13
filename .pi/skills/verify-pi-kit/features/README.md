@@ -41,3 +41,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Subagent runs](./subagent.md) covers the empty run listing in a fresh session.
 - [Confluence page tool](./confluence.md) covers registration of the `confluence_page` tool.
 - [Poteto route](./poteto-route.md) covers the `route_task` tool, the `/poteto-route status` and `reset` readouts, and the gate's scope. The gate itself is vitest-owned.
+- [codemode contract](./codemode.md) covers what a codemode script receives from a pi-kit tool (structured value vs text), how scripts discover it via `api()` / `ALL_TOOLS`, and the `codemode` tool's own surface.

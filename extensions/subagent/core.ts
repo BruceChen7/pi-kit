@@ -544,24 +544,52 @@ export function truncateToColumns(
   return `${kept}${ellipsis}`;
 }
 
-/** 任务摘要：第一条非空行，压掉行内多余空白。 */
+/**
+ * 派发 prompt 的样板行：父级模板常把 Repo:/cwd/预算说明写在最前，
+ * 五块并行派发时这几行全同 — 拿它当任务摘要，五条进度行长得一模一样。
+ */
+const TASK_BOILERPLATE: readonly RegExp[] = [
+  /^repo\s*[:：]/i,
+  /^cwd\s*[:：]/i,
+  /^working directory\s*[:：]/i,
+  /^budget\s*[:：]/i,
+  /^预算\s*[:：]/,
+];
+
+/** 一条 ≤ 预算条款；样板行要 ≥2 条才算，单条可能是任务标题本身（如「读 ≤8 个文件并写结论」）。 */
+const LE_BUDGET_CLAUSE = /≤\s*\d+\s*(个文件|行|分钟|字)/g;
+
+const isTaskBoilerplate = (line: string): boolean =>
+  TASK_BOILERPLATE.some((pattern) => pattern.test(line)) ||
+  (/^(读|输出|预算)/.test(line) &&
+    (line.match(LE_BUDGET_CLAUSE)?.length ?? 0) >= 2);
+
+/**
+ * 任务摘要：第一条非空、非样板行，压掉行内多余空白，剥掉行首 `Task:`/`任务:` 标签。
+ * 全是样板行时回落第一条非空行 — 摘要宁可原样，不编标题。
+ */
 export function summarizeTask(task: string): string {
-  const line = task
+  const lines = task
     .split("\n")
     .map((part) => part.trim())
-    .find((part) => part.length > 0);
-  return (line ?? "").replace(/\s+/g, " ");
+    .filter((part) => part.length > 0);
+  const line = lines.find((part) => !isTaskBoilerplate(part)) ?? lines[0] ?? "";
+  return line.replace(/^(task|任务)\s*[:：]\s*/i, "").replace(/\s+/g, " ");
 }
 
-/** 右列：排队只报排队；静默时报静默，不报已经过期的工具名。 */
+/**
+ * 右列：排队只报排队；静默时报静默时长，并把上一步(带目标)留在后面 —
+ * 光说 quiet 不说它停在哪一步，读者没法判断是真卡住还是在等一个长命令。
+ */
 function widgetRight(run: SubagentRun, now: number): string {
   const elapsed = formatElapsed((run.endedAt ?? now) - run.startedAt);
   const quietMs = quietMsFor(run, now);
+  const stepTail = run.step ? `  ${run.step}` : "";
   const text =
     run.status === "queued"
       ? `queued ${elapsed}`
       : quietMs >= QUIET_AFTER_MS
-        ? `${elapsed}  quiet ${formatElapsed(quietMs)}`
+        ? `${elapsed}  quiet ${formatElapsed(quietMs)}${stepTail}`
         : `${elapsed}  ${run.step ?? "no tool yet"}`;
   return truncateToColumns(text, WIDGET_RIGHT_MAX);
 }
@@ -694,6 +722,8 @@ export function renderTranscript(run: SubagentRun, width = 100): string[] {
 export type LooseAgentEvent = {
   type: string;
   toolName?: string;
+  /** tool_execution_start 的调用参数；只读它取路径/命令首行，不外泄。 */
+  args?: unknown;
   message?: { role?: string; content?: unknown };
 };
 
@@ -864,4 +894,56 @@ export function eventToTranscriptLine(
   }
 
   return null;
+}
+
+const argsRecordOf = (args: unknown): Record<string, unknown> =>
+  args !== null && typeof args === "object" && !Array.isArray(args)
+    ? (args as Record<string, unknown>)
+    : {};
+
+const stringArgOf = (
+  args: Record<string, unknown>,
+  key: string,
+): string | undefined => {
+  const value = args[key];
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+};
+
+/** bash 的多行命令只取首个非空行：后面的 heredoc/续行不是进度，是噪音。 */
+const bashCommandLabel = (
+  args: Record<string, unknown>,
+): string | undefined => {
+  const command = stringArgOf(args, "command");
+  if (command === undefined) return undefined;
+  const firstLine = command
+    .split("\n")
+    .map((part) => part.trim())
+    .find((part) => part.length > 0);
+  return firstLine === undefined ? undefined : firstLine.replace(/\s+/g, " ");
+};
+
+/**
+ * 给 widget 的一步标签：工具名 + 目标，如 `read app/widget/BgTaskBar.tsx`、
+ * `bash make server-test`。只有工具名时读者看不出它在动哪一块。
+ * 目标来源和打捞路径同一口径（`pathOf`）；grep 只报路径/glob 不报 pattern；
+ * codemode 的代码参数不进标签。非工具事件返回 null。
+ */
+/** step 标签列数上限：widget 右列还会截到 40 列，这里先封顶长 bash 命令/长路径。 */
+const STEP_LABEL_MAX_COLS = 48;
+
+export function toolStepLabel(event: LooseAgentEvent): string | null {
+  if (event.type !== "tool_execution_start" || !event.toolName) return null;
+  const args = argsRecordOf(event.args);
+  // find 的 glob 在 pattern、path 常缺省：pattern ?? path ?? glob。
+  const target =
+    pathOf(event.toolName, args) ??
+    (event.toolName === "find"
+      ? (stringArgOf(args, "pattern") ??
+        stringArgOf(args, "path") ??
+        stringArgOf(args, "glob"))
+      : undefined) ??
+    (event.toolName === "bash" ? bashCommandLabel(args) : undefined);
+  const label =
+    target === undefined ? event.toolName : `${event.toolName} ${target}`;
+  return truncateToColumns(label, STEP_LABEL_MAX_COLS);
 }

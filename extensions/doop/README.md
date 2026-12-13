@@ -31,21 +31,20 @@ The file holds a bearer credential. It is written with mode 0600; do not commit 
 
 ## Commands
 
-| Command | What it does |
-| --- | --- |
-| `/doop bind <canvasId>` | Bind the canvas (the id in `http://localhost:4300/c/<id>`). Footer starts showing it. |
-| `/doop review` | Read the open comments, fold them into a worklist, hand it to the agent as a follow-up message. |
-| `/doop status` | Show base URL, bound canvas, agent name, the open/skipped counts, the watch state and whether cards are on. |
-| `/doop off` | Unbind. |
-| `/doop login` | Sign in with the doop account and keep only the session cookie (see Credentials). |
-| `/doop logout` | Delete the stored cookie and close the socket. |
-| `/doop watch on\|off` | Subscribe to the canvas WebSocket; a pushed comment wakes the agent when it settles. |
-| `/doop cards on\|off` | Take canvas cards from doop and run them in this session (see Credentials for the cost). |
+| Command                 | What it does                                                                                                |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `/doop bind <canvasId>` | Bind the canvas (the id in `http://localhost:4300/c/<id>`). Footer starts showing it.                       |
+| `/doop review`          | Read the open comments, fold them into a worklist, hand it to the agent as a follow-up message.             |
+| `/doop status`          | Show base URL, bound canvas, agent name, the open/skipped counts, the watch state and whether cards are on. |
+| `/doop off`             | Unbind.                                                                                                     |
+| `/doop login`           | Sign in with the doop account and keep only the session cookie (see Credentials).                           |
+| `/doop logout`          | Delete the stored cookie and close the socket.                                                              |
+| `/doop watch on\|off`   | Subscribe to the canvas WebSocket; a pushed comment wakes the agent when it settles.                        |
+| `/doop cards on\|off`   | Take canvas cards from doop and run them in this session (see Credentials for the cost).                    |
 
 ## Credentials
 
 `~/.pi/agent/doop-auth.json` (also 0600) holds the better-auth session cookie and the email it belongs to — never the password. `/doop login` takes the password from the first source it finds:
-
 1. `DOOP_PASSWORD` in the environment (scripted runs);
 2. the macOS keychain entry `security add-generic-password -s pi-kit-doop -a <email> -w`;
 3. one UI prompt, if neither exists.
@@ -79,6 +78,6 @@ That makes the list a function of the server's state: running `/doop review` twi
 ## Not in v1
 
 - **No reply/resolve wrappers.** `reply_to_comment` and `resolve_comment` are on MCP already; wrapping them would be a second contract to keep.
-- **No batch/settle heuristics of its own.** What arrives on the socket is queued as-is and drained on `agent_settled`; deciding *when* to work is pi's job.
+- **No batch/settle heuristics of its own.** What arrives on the socket is queued as-is and drained on `agent_settled`; deciding _when_ to work is pi's job.
 
 What v1 left out is now here: `/doop watch` keeps a resident WebSocket (reconnecting with backoff) instead of waiting for a human to run `/doop review`, and `/doop login` stores a session cookie instead of a password. `/doop cards` goes the other way — doop hands this session a card, and it runs on the local agent.

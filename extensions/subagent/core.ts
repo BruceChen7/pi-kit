@@ -594,9 +594,57 @@ function widgetRight(run: SubagentRun, now: number): string {
   return truncateToColumns(text, WIDGET_RIGHT_MAX);
 }
 
-/** 左列：`  ▸ explore a1b2c3d4  找 widget 渲染路径`。agent 名太长时先截名字，颜色照旧。 */
+/**
+ * 一批任务摘要的共同领起（列表级）：扇出模板常给每条任务套同一句开头
+ * （如「只读调查 (分区) …」），共同前缀不携带区分信息，却先吃掉截断预算 —
+ * 右列 step 长时任务只剩十几列，四行全截成同一个前缀、区分段整段掉在截断点外。
+ * 单条、任务全同、或剥完剩余不足 2 字时不剥：那时前缀本身就是内容。
+ */
+const TASK_PREFIX_SEP = /[\s（(—\-:：、/·|]/;
+function stripSharedTaskPrefix(tasks: readonly string[]): string[] {
+  const nonEmpty = tasks.filter((task) => task !== "");
+  if (nonEmpty.length < 2) return [...tasks];
+
+  let prefix = nonEmpty[0] ?? "";
+  for (const task of nonEmpty.slice(1)) {
+    let i = 0;
+    const max = Math.min(prefix.length, task.length);
+    while (i < max && prefix[i] === task[i]) i++;
+    prefix = prefix.slice(0, i);
+    if (prefix === "") break;
+  }
+  while (
+    prefix !== "" &&
+    TASK_PREFIX_SEP.test(prefix[prefix.length - 1] ?? "")
+  ) {
+    prefix = prefix.slice(0, -1);
+  }
+  if (visibleWidth(prefix) < 4) return [...tasks];
+
+  const stripped = tasks.map((task) => {
+    if (task === "") return task;
+    let rest = task.slice(prefix.length);
+    while (rest !== "" && TASK_PREFIX_SEP.test(rest[0] ?? ""))
+      rest = rest.slice(1);
+    // 领起里的左括号被剥走后，尾部的右括号成孤儿（「(server/agentd — 注释清理)」）：
+    // 只削多余的右括号——后缀里自有配对括号（如「做 x (y)」）不算多余。
+    const opens = rest.split(/[（(]/).length - 1;
+    let closes = rest.split(/[）)]/).length - 1;
+    while (closes > opens && /[）)]$/.test(rest)) {
+      rest = rest.slice(0, -1);
+      closes--;
+    }
+    return rest;
+  });
+  if (!stripped.every((task, i) => tasks[i] === "" || task.length >= 2))
+    return [...tasks];
+  return stripped;
+}
+
+/** 左列：`  ▸ explore a1b2c3d4  找 widget 渲染路径`。agent 名太长时先截名字，颜色照旧。task 是摘要（已剥共同领起）。 */
 function widgetLeft(
   run: SubagentRun,
+  task: string,
   maxCols: number,
   colorize?: Colorize,
 ): string {
@@ -608,7 +656,6 @@ function widgetLeft(
     ? `  ${colorize(run.status === "queued" ? "muted" : "accent", glyph)} ${colorize("accent", agent)} ${run.runId}`
     : `  ${glyph} ${agent} ${run.runId}`;
 
-  const task = summarizeTask(run.task);
   const budget = maxCols - visibleWidth(head) - WIDGET_GAP;
   if (!task || budget <= 0) return head;
   return `${head}  ${truncateToColumns(task, budget)}`;
@@ -643,8 +690,17 @@ export function renderWidgetLines(
   const rightMax = Math.max(...rights.map((right) => visibleWidth(right)));
   const leftCap = WIDGET_LINE_BUDGET - rightMax - WIDGET_GAP;
 
+  const displayTasks = stripSharedTaskPrefix(
+    shown.map((run) => summarizeTask(run.task)),
+  );
+
   const rows = shown.map((run, index) => {
-    const left = widgetLeft(run, leftCap, options.colorize);
+    const left = widgetLeft(
+      run,
+      displayTasks[index] ?? "",
+      leftCap,
+      options.colorize,
+    );
     const right = options.colorize
       ? options.colorize("dim", rights[index])
       : rights[index];
@@ -931,18 +987,38 @@ const bashCommandLabel = (
 /** step 标签列数上限：widget 右列还会截到 40 列，这里先封顶长 bash 命令/长路径。 */
 const STEP_LABEL_MAX_COLS = 48;
 
-export function toolStepLabel(event: LooseAgentEvent): string | null {
+/**
+ * 绝对路径落在 cwd 下时相对化：`/Users/…/repo/server/agentd/src` 在 widget 里
+ * 只剩得下共有前缀，尾部的文件名/分区全被截掉；相对路径同场合仍可读，
+ * 也顺带把右列压短、给任务列让出预算。cwd 之外的路径原样保留，不猜相对关系。
+ */
+function relativizeToCwd(target: string, cwd?: string): string {
+  if (cwd === undefined || !target.startsWith("/")) return target;
+  const root = cwd.length > 1 && cwd.endsWith("/") ? cwd.slice(0, -1) : cwd;
+  if (target === root) return ".";
+  return target.startsWith(`${root}/`) ? target.slice(root.length + 1) : target;
+}
+
+export function toolStepLabel(
+  event: LooseAgentEvent,
+  cwd?: string,
+): string | null {
   if (event.type !== "tool_execution_start" || !event.toolName) return null;
   const args = argsRecordOf(event.args);
   // find 的 glob 在 pattern、path 常缺省：pattern ?? path ?? glob。
-  const target =
+  const pathTarget =
     pathOf(event.toolName, args) ??
     (event.toolName === "find"
       ? (stringArgOf(args, "pattern") ??
         stringArgOf(args, "path") ??
         stringArgOf(args, "glob"))
-      : undefined) ??
-    (event.toolName === "bash" ? bashCommandLabel(args) : undefined);
+      : undefined);
+  const target =
+    pathTarget !== undefined
+      ? relativizeToCwd(pathTarget, cwd)
+      : event.toolName === "bash"
+        ? bashCommandLabel(args)
+        : undefined;
   const label =
     target === undefined ? event.toolName : `${event.toolName} ${target}`;
   return truncateToColumns(label, STEP_LABEL_MAX_COLS);

@@ -859,7 +859,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       state = appendTranscript(state, runId, line);
       if (line.role === "tool") {
         // widget 的一步带目标(read 的路径/bash 命令首行)；transcript 行仍只记工具名。
-        const step = toolStepLabel(event);
+        const step = toolStepLabel(event, cwd);
         if (step !== null) state = setStep(state, runId, step);
       }
       refreshWidget();

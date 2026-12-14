@@ -425,6 +425,70 @@ describe("renderWidgetLines", () => {
     expect(lines[1]).toContain("read app/widget/BgTaskBar.tsx");
   });
 
+  it("strips the shared fan-out lead-in so each row shows its distinguishing part", () => {
+    // 父级扇出模板给每条任务套同一句领起，区分信息在括号里：
+    // 截断预算先喂给共同前缀时，四行只剩「只读调查 (…」长得一模一样。
+    const tasks: Record<string, string> = {
+      a1: "只读调查 (app/widget 与根组件 — 注释清理)",
+      a2: "只读调查 (app/model 与 transport — 注释清理)",
+      a3: "只读调查 (server/agentd — 注释清理)",
+      a4: "只读调查 (server/worker 与 sched — 注释清理)",
+    };
+    let state = ["a1", "a2", "a3", "a4"].reduce(
+      (s, id) =>
+        admit(
+          s,
+          { runId: id, agent: "explore", task: tasks[id], background: true },
+          4,
+          1000,
+        ).state,
+      createState(),
+    );
+    // 四行各带一条长 step：右列吃满 40 列上限时，任务只剩约 13 列预算，
+    // 不剥共同前缀的话，区分段（括号里的分区）整段掉在截断点之外。
+    const longStep =
+      "grep /Users/ming.chen/work/pi-clients-worktrees/chore-no-comments-cleanup/server/agentd/src";
+    for (const id of ["a1", "a2", "a3", "a4"])
+      state = setStep(state, id, longStep, 5000);
+    const lines = renderWidgetLines(state, 13_000);
+
+    expect(lines[1]).toContain("app/widget");
+    expect(lines[2]).toContain("app/model");
+    expect(lines[3]).toContain("server/agentd");
+    expect(lines[3]).not.toContain("清理)");
+    expect(lines[4]).toContain("server/worker");
+    for (const line of lines.slice(1)) expect(line).not.toContain("只读调查");
+  });
+
+  it("keeps the full task lead-in when there is only one run", () => {
+    const state = admit(
+      createState(),
+      { ...request("a1"), task: "只读调查 (app/widget — 注释清理)" },
+      4,
+      1000,
+    ).state;
+    const lines = renderWidgetLines(state, 13_000);
+
+    expect(lines[1]).toContain("只读调查 (app/widget");
+  });
+
+  it("does not strip tasks that are entirely identical", () => {
+    const state = ["a1", "a2"].reduce(
+      (s, id) =>
+        admit(
+          s,
+          { runId: id, agent: "explore", task: "复核删除面", background: true },
+          4,
+          1000,
+        ).state,
+      createState(),
+    );
+    const lines = renderWidgetLines(state, 13_000);
+
+    expect(lines[1]).toContain("复核删除面");
+    expect(lines[2]).toContain("复核删除面");
+  });
+
   it("leaves escape codes out when no colorize is passed", () => {
     const state = admit(
       createState(),
@@ -843,6 +907,40 @@ describe("toolStepLabel", () => {
         args: { glob: "**/*.ts" },
       }),
     ).toBe("find **/*.ts");
+  });
+
+  it("relativizes an absolute path target against cwd", () => {
+    const cwd =
+      "/Users/ming.chen/work/pi-clients-worktrees/chore-no-comments-cleanup";
+    expect(
+      toolStepLabel(
+        {
+          type: "tool_execution_start",
+          toolName: "grep",
+          args: { path: `${cwd}/server/agentd/src` },
+        },
+        cwd,
+      ),
+    ).toBe("grep server/agentd/src");
+    // cwd 之外的绝对路径原样保留，不猜相对关系。
+    expect(
+      toolStepLabel(
+        {
+          type: "tool_execution_start",
+          toolName: "read",
+          args: { path: "/tmp/elsewhere/file.ts" },
+        },
+        cwd,
+      ),
+    ).toBe("read /tmp/elsewhere/file.ts");
+    // 没给 cwd 时行为和从前一致（绝对路径原样，只受 48 列封顶约束）。
+    expect(
+      toolStepLabel({
+        type: "tool_execution_start",
+        toolName: "read",
+        args: { path: "/repo/app/widget/BgTaskBar.tsx" },
+      }),
+    ).toBe("read /repo/app/widget/BgTaskBar.tsx");
   });
 
   it("caps a long bash command label at 48 columns", () => {

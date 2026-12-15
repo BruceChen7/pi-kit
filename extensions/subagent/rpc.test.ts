@@ -161,6 +161,26 @@ describe("handleRpc run", () => {
     });
   });
 
+  it("carries an explicit title when given, and omits it otherwise", () => {
+    const withTitle = handleRpc(
+      seeded(),
+      request("run", { task: "count dirs", title: "  盘点目录  " }),
+    );
+    expect(withTitle.action).toMatchObject({
+      kind: "run",
+      task: "count dirs",
+      title: "盘点目录",
+    });
+
+    const without = handleRpc(seeded(), request("run", { task: "count dirs" }));
+    expect(without.action).toEqual({
+      kind: "run",
+      agent: undefined,
+      task: "count dirs",
+      background: true,
+    });
+  });
+
   it("requires a task", () => {
     const outcome = handleRpc(seeded(), request("run", { agent: "explore" }));
 

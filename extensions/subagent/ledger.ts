@@ -12,6 +12,8 @@ export type RunLedgerEntry = {
   event: RunLedgerEvent;
   agent: string;
   task: string;
+  /** 显式短标题（admit 已归一化）；旧条目无此字段，读时容忍缺失。 */
+  title?: string;
   at: number;
   resultChars?: number;
 };
@@ -20,6 +22,7 @@ export type UnsettledRun = {
   runId: string;
   agent: string;
   task: string;
+  title?: string;
   startedAt: number;
   lastIntermediateAt?: number;
 };
@@ -35,6 +38,7 @@ export const toLedgerEntry = (input: {
   event: RunLedgerEvent;
   agent: string;
   task: string;
+  title?: string;
   at: number;
   resultChars?: number;
 }): RunLedgerEntry => ({
@@ -42,6 +46,9 @@ export const toLedgerEntry = (input: {
   event: input.event,
   agent: input.agent,
   task: truncateTask(input.task),
+  ...(input.title === undefined || input.title === ""
+    ? {}
+    : { title: input.title }),
   at: input.at,
   ...(input.resultChars === undefined
     ? {}
@@ -73,7 +80,7 @@ export const ledgerEntriesOf = (
     }
     const data = entry.data;
     if (!isRecord(data)) return [];
-    const { runId, event, agent, task, at, resultChars } = data;
+    const { runId, event, agent, task, title, at, resultChars } = data;
     if (typeof runId !== "string" || runId === "") return [];
     if (!isLedgerEvent(event)) return [];
     return [
@@ -82,6 +89,7 @@ export const ledgerEntriesOf = (
         event,
         agent: typeof agent === "string" ? agent : "unknown",
         task: typeof task === "string" ? task : "",
+        ...(typeof title === "string" && title !== "" ? { title } : {}),
         at: typeof at === "number" ? at : 0,
         ...(typeof resultChars === "number" ? { resultChars } : {}),
       },
@@ -99,6 +107,7 @@ export const unsettledRuns = (
         runId: entry.runId,
         agent: entry.agent,
         task: entry.task,
+        ...(entry.title === undefined ? {} : { title: entry.title }),
         startedAt: entry.at,
       });
       continue;
@@ -125,7 +134,8 @@ export const renderUnsettled = (runs: readonly UnsettledRun[]): string => {
       run.lastIntermediateAt === undefined
         ? ""
         : "（上次给了中间回答，没有结算）";
-    return `- ${run.runId} ${run.agent}: ${run.task}${half}`;
+    const label = run.title ?? run.task;
+    return `- ${run.runId} ${run.agent}: ${label}${half}`;
   });
   return [
     `${runs.length} subagent run(s) from the previous session never settled:`,

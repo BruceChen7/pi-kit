@@ -667,6 +667,23 @@ describe("wait", () => {
     });
   });
 
+  it("does not repeat a result already delivered as a message", async () => {
+    const { pi, runId, release } = await startBackground("delivered once");
+    release();
+    await vi.waitFor(() => expect(pi.sendMessage).toHaveBeenCalled());
+    const injectedText = (pi.sendMessage.mock.calls[0][0] as any).content[0]
+      .text as string;
+    expect(injectedText).toContain("delivered once");
+
+    const result = await call(waitTool(), { runIds: [runId] }, makeCtx());
+
+    expect(result.content[0].text).toContain("already delivered");
+    expect(result.content[0].text).not.toContain("delivered once");
+    expect(result.structuredContent.runs[0].text).toContain(
+      "already delivered",
+    );
+  });
+
   it("waits for every active run when no ids are given", async () => {
     const gate = gated("both done");
     vi.mocked(createAgentSession).mockImplementation((async () => ({
@@ -1322,6 +1339,243 @@ describe("run ledger", () => {
     );
 
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("answers status for a run the previous session stopped at shutdown", async () => {
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+    const onSessionStart = pi.on.mock.calls.find(
+      ([event]) => event === "session_start",
+    )?.[1];
+
+    onSessionStart?.(
+      {},
+      makeCtx({
+        sessionManager: {
+          getEntries: () => [
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "start",
+                agent: "reviewer",
+                task: "review diff",
+                title: "B版落地双轴review",
+                at: 10,
+              },
+            },
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "stopped",
+                agent: "reviewer",
+                task: "review diff",
+                at: 20,
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const result = await call(
+      tools[0],
+      { action: "status", runId: "deadbeef" },
+      makeCtx(),
+    );
+
+    expect(result.structuredContent.status).toBe("stopped");
+    expect(result.content[0].text).toContain("deadbeef");
+    expect(result.content[0].text).toContain("stopped");
+    expect(result.content[0].text).toContain("B版落地双轴review");
+  });
+
+  it("answers status done for a run the previous session settled", async () => {
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+    const onSessionStart = pi.on.mock.calls.find(
+      ([event]) => event === "session_start",
+    )?.[1];
+
+    onSessionStart?.(
+      {},
+      makeCtx({
+        sessionManager: {
+          getEntries: () => [
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "start",
+                agent: "reviewer",
+                task: "review diff",
+                title: "B版落地双轴review",
+                at: 10,
+              },
+            },
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "settled",
+                agent: "reviewer",
+                task: "review diff",
+                at: 20,
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const result = await call(
+      tools[0],
+      { action: "status", runId: "deadbeef" },
+      makeCtx(),
+    );
+
+    expect(result.structuredContent.status).toBe("done");
+    expect(result.content[0].text).toContain("deadbeef");
+    expect(result.content[0].text).toContain("done");
+  });
+
+  it("answers status failed for a run the previous session failed", async () => {
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+    const onSessionStart = pi.on.mock.calls.find(
+      ([event]) => event === "session_start",
+    )?.[1];
+
+    onSessionStart?.(
+      {},
+      makeCtx({
+        sessionManager: {
+          getEntries: () => [
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "start",
+                agent: "reviewer",
+                task: "review diff",
+                title: "B版落地双轴review",
+                at: 10,
+              },
+            },
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "failed",
+                agent: "reviewer",
+                task: "review diff",
+                at: 20,
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const result = await call(
+      tools[0],
+      { action: "status", runId: "deadbeef" },
+      makeCtx(),
+    );
+
+    expect(result.structuredContent.status).toBe("failed");
+    expect(result.content[0].text).toContain("deadbeef");
+    expect(result.content[0].text).toContain("previous session");
+  });
+
+  it("settles a wait on a restored run instead of reporting it unknown", async () => {
+    const { pi } = makePi();
+    registerSubagent(pi as never);
+    const onSessionStart = pi.on.mock.calls.find(
+      ([event]) => event === "session_start",
+    )?.[1];
+
+    onSessionStart?.(
+      {},
+      makeCtx({
+        ui: { notify: vi.fn(), theme: testTheme, setWidget: vi.fn() },
+        sessionManager: {
+          getEntries: () => [
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "start",
+                agent: "reviewer",
+                task: "review diff",
+                at: 10,
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const result = await call(waitTool(), { runIds: ["deadbeef"] }, makeCtx());
+
+    expect(result.structuredContent.runs[0]).toMatchObject({
+      runId: "deadbeef",
+      agent: "reviewer",
+      status: "stopped",
+    });
+    expect(result.content[0].text).toContain("stopped");
+  });
+
+  it("still reports a run id that never existed as unknown after a restart", async () => {
+    const { pi, tools } = makePi();
+    registerSubagent(pi as never);
+    const onSessionStart = pi.on.mock.calls.find(
+      ([event]) => event === "session_start",
+    )?.[1];
+
+    onSessionStart?.(
+      {},
+      makeCtx({
+        sessionManager: {
+          getEntries: () => [
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "start",
+                agent: "reviewer",
+                task: "review diff",
+                at: 10,
+              },
+            },
+            {
+              type: "custom",
+              customType: "pi-kit-subagent-run",
+              data: {
+                runId: "deadbeef",
+                event: "settled",
+                agent: "reviewer",
+                task: "review diff",
+                at: 20,
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    await expect(
+      call(tools[0], { action: "status", runId: "nope" }, makeCtx()),
+    ).rejects.toThrow('unknown run "nope"');
   });
 });
 

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   ledgerEntriesOf,
+  MAX_RESTORABLE_RUNS,
   RUN_LEDGER_ENTRY_TYPE,
   type RunLedgerEntry,
   renderUnsettled,
+  restorableRunsFromLedger,
   toLedgerEntry,
   truncateTask,
   unsettledRuns,
@@ -180,6 +182,98 @@ describe("unsettledRuns", () => {
     expect(runs).toEqual([
       { runId: "r1", agent: "explore", task: "second try", startedAt: 20 },
     ]);
+  });
+});
+
+describe("restorableRunsFromLedger", () => {
+  it("restores a settled run as done with its time window and title", () => {
+    const runs = restorableRunsFromLedger([
+      {
+        runId: "r1",
+        event: "start",
+        agent: "reviewer",
+        task: "review diff",
+        title: "diff review",
+        at: 10,
+      },
+      entry("r1", "settled", 20, "reviewer", "review diff"),
+    ]);
+
+    expect(runs).toEqual([
+      {
+        runId: "r1",
+        agent: "reviewer",
+        task: "review diff",
+        title: "diff review",
+        status: "done",
+        startedAt: 10,
+        endedAt: 20,
+      },
+    ]);
+  });
+
+  it.each(["stopped", "failed"] as const)(
+    "restores a run closed by %s under its own status",
+    (event) => {
+      const [run] = restorableRunsFromLedger([
+        entry("r1", "start", 10),
+        entry("r1", event, 20),
+      ]);
+
+      expect(run).toMatchObject({ status: event, startedAt: 10, endedAt: 20 });
+    },
+  );
+
+  it("restores a run whose session died while it was open as stopped", () => {
+    expect(
+      restorableRunsFromLedger([
+        entry("r1", "start", 10),
+        entry("r1", "intermediate", 25),
+      ]),
+    ).toEqual([
+      {
+        runId: "r1",
+        agent: "explore",
+        task: "count dirs",
+        status: "stopped",
+        startedAt: 10,
+        endedAt: 25,
+      },
+    ]);
+  });
+
+  it("ignores a resolving event with no start and uses the last start for a reused id", () => {
+    const runs = restorableRunsFromLedger([
+      entry("ghost", "settled", 5),
+      entry("r1", "start", 10),
+      entry("r1", "settled", 11),
+      entry("r1", "start", 20, "explore", "second try"),
+    ]);
+
+    expect(runs).toEqual([
+      {
+        runId: "r1",
+        agent: "explore",
+        task: "second try",
+        status: "stopped",
+        startedAt: 20,
+        endedAt: 20,
+      },
+    ]);
+  });
+
+  it("keeps only the most recent runs up to the limit", () => {
+    const entries: RunLedgerEntry[] = [];
+    for (let index = 0; index < 25; index += 1) {
+      entries.push(entry(`r${index}`, "start", 100 + index));
+      entries.push(entry(`r${index}`, "settled", 200 + index));
+    }
+
+    const runs = restorableRunsFromLedger(entries);
+
+    expect(runs).toHaveLength(MAX_RESTORABLE_RUNS);
+    expect(runs[0]?.runId).toBe("r5");
+    expect(runs.at(-1)?.runId).toBe("r24");
   });
 });
 

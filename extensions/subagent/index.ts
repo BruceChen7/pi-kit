@@ -71,6 +71,7 @@ import {
   renderDoctor,
   renderWaitResult,
   renderWidgetLines,
+  type SubagentRun,
   type SubagentState,
   salvageFindings,
   selectWaitTargets,
@@ -84,9 +85,11 @@ import {
 } from "./core.ts";
 import {
   ledgerEntriesOf,
+  type RestorableRun,
   RUN_LEDGER_ENTRY_TYPE,
   type RunLedgerEvent,
   renderUnsettled,
+  restorableRunsFromLedger,
   toLedgerEntry,
   unsettledRuns,
 } from "./ledger.ts";
@@ -231,6 +234,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
    * 再发一次 `subagent:result` 只会多烧一轮 `triggerTurn`。
    */
   const awaited = new Set<string>();
+  /**
+   * 正文已以 `subagent:result` 注入主会话的 runId。注入先于 wait 时，
+   * wait 的返回值再带同一份正文就是重复投递（审计：502 个会话文件里 3 例）。
+   */
+  const injected = new Set<string>();
   /** foreground 调用的 onUpdate：键是 runId，调用返回后立刻移除。 */
   const liveUpdates = new Map<string, AgentToolUpdateCallback>();
   let ticker: ReturnType<typeof setInterval> | undefined;
@@ -566,6 +574,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         },
         { triggerTurn: true },
       );
+      injected.add(runId);
     } catch (error) {
       log.error("result delivery failed", {
         runId,
@@ -695,6 +704,24 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
   };
 
+  const readSessionEntries = (
+    ctx: { sessionManager?: unknown } | undefined,
+  ): readonly unknown[] => {
+    try {
+      const manager = ctx?.sessionManager as
+        | { getBranch?: () => unknown[]; getEntries?: () => unknown[] }
+        | undefined;
+      return typeof manager?.getBranch === "function"
+        ? manager.getBranch()
+        : (manager?.getEntries?.() ?? []);
+    } catch (error) {
+      log.warn("run ledger unreadable", {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
+  };
+
   const reportUnsettledRuns = (ctx: {
     hasUI?: boolean;
     ui?: {
@@ -702,23 +729,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     };
     sessionManager?: unknown;
   }): void => {
-    let entries: readonly unknown[] = [];
-    try {
-      const manager = ctx.sessionManager as
-        | { getBranch?: () => unknown[]; getEntries?: () => unknown[] }
-        | undefined;
-      entries =
-        typeof manager?.getBranch === "function"
-          ? manager.getBranch()
-          : (manager?.getEntries?.() ?? []);
-    } catch (error) {
-      log.warn("run ledger unreadable", {
-        reason: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-
-    const open = unsettledRuns(ledgerEntriesOf(entries));
+    const open = unsettledRuns(ledgerEntriesOf(readSessionEntries(ctx)));
     if (open.length === 0) return;
 
     const text = renderUnsettled(open);
@@ -727,6 +738,43 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     });
     if (ctx.hasUI) ctx.ui?.notify(text, "warning");
   };
+
+  // 重启时不把 state 清零：从 ledger 重建终态 run，重启前派出的 run 在
+  // status/wait 里读到 stopped/done，而不是 unknown run。正文不在 ledger 里，
+  // stopped 的只说明结果已无法恢复（子会话已随上个进程消失）。
+  const toRestoredRun = (run: RestorableRun): SubagentRun => ({
+    runId: run.runId,
+    agent: run.agent,
+    task: run.task,
+    ...(run.title === undefined ? {} : { title: run.title }),
+    status: run.status,
+    startedAt: run.startedAt,
+    endedAt: run.endedAt,
+    step: null,
+    lastEventAt: run.endedAt,
+    transcript: [],
+    background: true,
+    ...(run.status === "stopped"
+      ? {
+          resultText:
+            "This run stopped before its result was delivered and the child session is gone (previous session ended). Re-run the task if you still need it; there is nothing to steer or resume.",
+        }
+      : {}),
+    ...(run.status === "failed"
+      ? {
+          error:
+            "This run failed in a previous session; no error detail was persisted.",
+        }
+      : {}),
+  });
+
+  const stateFromLedger = (
+    ctx: { sessionManager?: unknown } | undefined,
+  ): SubagentState => ({
+    runs: restorableRunsFromLedger(
+      ledgerEntriesOf(readSessionEntries(ctx)),
+    ).map(toRestoredRun),
+  });
 
   const recordRun = (
     runId: string,
@@ -1141,6 +1189,12 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
 
     const result = collectWaitResult(state, runIds, timedOut, Date.now());
+    // settle 先于本次 wait 时正文可能已经注入主会话，wait 再带一份就是重复投递。
+    for (const waited of result.runs) {
+      if (waited.text !== "" && injected.has(waited.runId)) {
+        waited.text = `result already delivered as a subagent message in this session (run ${waited.runId}); not repeated here.`;
+      }
+    }
     return structuredResult(renderWaitResult(result), {
       action: "wait",
       runs: result.runs,
@@ -1166,6 +1220,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       "Also give each run a short `title` naming what it is for (a few words); it is only for the progress UI, so the child never sees it as instructions — keep the full prompt in `task`.",
       "Background runs (default) return immediately and report back when finished.",
       `A foreground run (background:false) holds this session until the child settles or ${FOREGROUND_DETACH_MS / 60_000} minutes pass; after that it is moved to the background and its result arrives as a message. Use foreground only for a task that finishes in a couple of minutes.`,
+      "If you intend to block on this run's result right away, omit `background` (foreground) instead of launching in the background and immediately calling subagent_wait — foreground detaches itself after the same timeout, with one step less.",
       "Give the child a budget in `task`: which files to read, what to produce, and how long the answer should be. An unbounded task is what turns a 5-minute delegation into a 45-minute one.",
     ].join(" "),
     promptGuidelines: [
@@ -1396,14 +1451,15 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
   pi.on("session_start", (_event, ctx) => {
     reportUnsettledRuns(ctx);
-    state = createState();
+    state = stateFromLedger(ctx);
     stopTicker();
     liveUpdates.clear();
     delivered.clear();
     awaited.clear();
+    injected.clear();
     sessions.clear();
     inflight.clear();
-    // 放在重置 state 之后：等待方醒来会查到 run 已消失，按 stopped 收敛。
+    // 放在重建 state 之后：等待方醒来读到 ledger 重建出的终态，与重置前一致。
     notifySettled();
   });
 

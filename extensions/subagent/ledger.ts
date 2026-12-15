@@ -127,6 +127,74 @@ export const unsettledRuns = (
   );
 };
 
+export const MAX_RESTORABLE_RUNS = 20;
+
+export type RestorableRun = {
+  runId: string;
+  agent: string;
+  task: string;
+  title?: string;
+  status: "done" | "failed" | "stopped";
+  startedAt: number;
+  endedAt: number;
+};
+
+/**
+ * 重启后 state 的重建口径：ledger 里出现过的 run 重新可达。
+ * 已收敛的按自己终态回来；没收敛的（进程死时还开着）在重启后只可能是
+ * stopped —— 子会话已经没了。按结束时间只保留最近若干个，
+ * 免得长会话的旧条目把状态与快照撑爆。
+ */
+export const restorableRunsFromLedger = (
+  entries: readonly RunLedgerEntry[],
+  limit: number = MAX_RESTORABLE_RUNS,
+): RestorableRun[] => {
+  type Acc = {
+    base: Omit<RestorableRun, "status" | "endedAt">;
+    status: RestorableRun["status"];
+    endedAt?: number;
+    lastAt: number;
+  };
+  const byId = new Map<string, Acc>();
+  for (const entry of entries) {
+    if (entry.event === "start") {
+      byId.set(entry.runId, {
+        base: {
+          runId: entry.runId,
+          agent: entry.agent,
+          task: entry.task,
+          ...(entry.title === undefined ? {} : { title: entry.title }),
+          startedAt: entry.at,
+        },
+        status: "stopped",
+        lastAt: entry.at,
+      });
+      continue;
+    }
+    const acc = byId.get(entry.runId);
+    if (acc === undefined) continue;
+    acc.lastAt = Math.max(acc.lastAt, entry.at);
+    if (entry.event === "settled") {
+      acc.status = "done";
+      acc.endedAt = entry.at;
+    } else if (entry.event === "failed" || entry.event === "stopped") {
+      acc.status = entry.event;
+      acc.endedAt = entry.at;
+    }
+  }
+  return [...byId.values()]
+    .map((acc) => ({
+      ...acc.base,
+      status: acc.status,
+      endedAt: acc.endedAt ?? acc.lastAt,
+    }))
+    .sort(
+      (left, right) =>
+        left.endedAt - right.endedAt || left.startedAt - right.startedAt,
+    )
+    .slice(-Math.max(0, limit));
+};
+
 export const renderUnsettled = (runs: readonly UnsettledRun[]): string => {
   if (runs.length === 0) return "";
   const lines = runs.map((run) => {

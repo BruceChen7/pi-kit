@@ -12,10 +12,12 @@ import {
   DEFAULT_MAX_CONCURRENT,
   deliveryFor,
   detachToBackground,
+  displayTitle,
   eventToTranscriptLine,
   findRun,
   isTerminal,
   MAX_RESULT_CHARS,
+  normalizeTitle,
   progressLine,
   recentTranscriptLines,
   renderDoctor,
@@ -489,6 +491,122 @@ describe("renderWidgetLines", () => {
     expect(lines[2]).toContain("复核删除面");
   });
 
+  it("keeps a readable sentence head when the distinguishing word sits mid-sentence", () => {
+    // 2026-12-15 安卓截图样本：两条 task 只差句中括号里的两个字，
+    // 无门槛剥共同前缀后标题剩「判断），在…」式残句。门槛拦下后应回落句首，
+    // 并且短 step 的行不被长 step 的行饿死（逐行预算）。
+    const tasks: Record<string, string> = {
+      "0126f398":
+        "你是一个只读复盘视角（判断），在给一次 Pi 会话做 retro 的「判断」维度取证。你没看过主对话，以下是全部上下文。",
+      f83ce536:
+        "你是一个只读复盘视角（工具），在给一次 Pi 会话做 retro 的「工具」维度取证。你没看过主对话，以下是全部上下文。",
+    };
+    let state = Object.entries(tasks).reduce(
+      (s, [id, task]) =>
+        admit(
+          s,
+          { runId: id, agent: "reviewer", task, background: true },
+          4,
+          1000,
+        ).state,
+      createState(),
+    );
+    state = setStep(state, "0126f398", "read .github/workflows/ci.yml", 91_000);
+    state = setStep(
+      state,
+      "f83ce536",
+      "read /Users/ming.chen/.pi/agent/sessions/--x--/online.jsonl",
+      91_000,
+    );
+    const lines = renderWidgetLines(state, 93_000);
+
+    for (const line of lines.slice(1)) {
+      expect(line).not.toContain("判断），");
+      expect(line).not.toContain("工具），");
+      expect(visibleWidth(line)).toBeLessThanOrEqual(WIDGET_LINE_BUDGET);
+    }
+    expect(lines[1]).toContain("你是一个只读复");
+    expect(lines[2]).toContain("你是一个只");
+    // 本组无显式标题、剥被门槛拦下，两条标题同为句首，端上看不出哪条是哪条时
+    // 至少不能是残句；区分靠显式 title（见下个用例）。
+  });
+
+  it("prefers an explicit title and never strips it as a shared prefix", () => {
+    let state = createState();
+    state = admit(
+      state,
+      {
+        runId: "0126f398",
+        agent: "reviewer",
+        task: "你是一个只读复盘视角（判断），在给一次 Pi 会话做 retro 的「判断」维度取证。",
+        title: "判断维度取证",
+        background: true,
+      },
+      4,
+      1000,
+    ).state;
+    state = admit(
+      state,
+      {
+        runId: "f83ce536",
+        agent: "reviewer",
+        task: "你是一个只读复盘视角（工具），在给一次 Pi 会话做 retro 的「工具」维度取证。",
+        title: "工具维度取证",
+        background: true,
+      },
+      4,
+      1000,
+    ).state;
+    state = setStep(state, "0126f398", "read .github/workflows/ci.yml", 91_000);
+    state = setStep(state, "f83ce536", "read src/a.ts", 91_000);
+    const lines = renderWidgetLines(state, 93_000);
+
+    expect(lines[1]).toContain(" 判断维度取证");
+    expect(lines[2]).toContain(" 工具维度取证");
+    for (const line of lines.slice(1)) expect(line).not.toContain("只读复盘");
+  });
+
+  it("does not let one long step starve other rows' titles", () => {
+    let state = createState();
+    state = admit(
+      state,
+      {
+        runId: "a1",
+        agent: "explore",
+        task: "复核删除面有无承重信息丢失的长标题文本",
+        background: true,
+      },
+      4,
+      1000,
+    ).state;
+    state = admit(
+      state,
+      {
+        runId: "a2",
+        agent: "explore",
+        task: "查找渲染路径并给出结论的长任务说明文本",
+        background: true,
+      },
+      4,
+      1000,
+    ).state;
+    state = setStep(state, "a1", "read", 5000);
+    state = setStep(
+      state,
+      "a2",
+      "read /some/very/long/path/to/whatever/file.ts",
+      5000,
+    );
+    const lines = renderWidgetLines(state, 13_000);
+
+    // 短 step 行的标题完整可见；长 step 行的标题按本行预算截断。
+    expect(lines[1]).toContain("复核删除面有无承重信息丢失的长标题文本");
+    expect(lines[2]).not.toContain("查找渲染路径并给出结论的长任务说明文本");
+    expect(lines[2]).toContain("查找渲染路径");
+    for (const line of lines.slice(1))
+      expect(visibleWidth(line)).toBeLessThanOrEqual(WIDGET_LINE_BUDGET);
+  });
+
   it("leaves escape codes out when no colorize is passed", () => {
     const state = admit(
       createState(),
@@ -616,6 +734,102 @@ describe("summarizeTask", () => {
   it("falls back to the first non-empty line when every line is boilerplate", () => {
     expect(summarizeTask("Repo: /tmp/x\ncwd: /tmp/x")).toBe("Repo: /tmp/x");
     expect(summarizeTask("")).toBe("");
+  });
+});
+
+describe("normalizeTitle", () => {
+  it("collapses whitespace and strips ANSI", () => {
+    expect(normalizeTitle("  判断\n维度\t 取证  ")).toBe("判断 维度 取证");
+    expect(normalizeTitle("\x1b[36m判断\x1b[39m维度")).toBe("判断维度");
+  });
+
+  it("returns undefined for missing or blank titles", () => {
+    expect(normalizeTitle(undefined)).toBeUndefined();
+    expect(normalizeTitle("")).toBeUndefined();
+    expect(normalizeTitle("  \n  ")).toBeUndefined();
+    expect(normalizeTitle("），")).toBeUndefined();
+  });
+
+  it("strips leading orphan punctuation", () => {
+    expect(normalizeTitle("）判断维度取证")).toBe("判断维度取证");
+    expect(normalizeTitle("，在给一次会话取证")).toBe("在给一次会话取证");
+  });
+
+  it("caps the stored title at 48 columns", () => {
+    const normalized = normalizeTitle("标题".repeat(40));
+    expect(visibleWidth(normalized ?? "")).toBeLessThanOrEqual(48);
+  });
+});
+
+describe("displayTitle", () => {
+  const admitted = (request: Parameters<typeof admit>[1]) =>
+    runOf(admit(createState(), request, 4, 1000).state, request.runId);
+
+  it("prefers the explicit title over anything derivable from task", () => {
+    const run = admitted({
+      runId: "a1",
+      agent: "reviewer",
+      task: "Title: 派生标题\n你是一个只读复盘视角（判断），在给一次会话取证。",
+      title: "判断维度取证",
+      background: true,
+    });
+    expect(displayTitle(run)).toBe("判断维度取证");
+    expect(run.title).toBe("判断维度取证");
+  });
+
+  it("normalizes a dirty explicit title at admit, once", () => {
+    const run = admitted({
+      runId: "a1",
+      agent: "reviewer",
+      task: "做取证",
+      title: "  判断\n维度  取证 ",
+      background: true,
+    });
+    expect(run.title).toBe("判断 维度 取证");
+  });
+
+  it("reads an explicit label line from the task when no title is given", () => {
+    const run = admitted({
+      runId: "a1",
+      agent: "reviewer",
+      task: "你是一个复盘视角，以下是全部上下文。\nTitle: 工具维度取证\n会话记录：/tmp/x.jsonl",
+      background: true,
+    });
+    expect(displayTitle(run)).toBe("工具维度取证");
+    const run2 = admitted({
+      runId: "a2",
+      agent: "reviewer",
+      task: "标题：发散维度取证\n正文",
+      background: true,
+    });
+    expect(displayTitle(run2)).toBe("发散维度取证");
+  });
+
+  it("reads a markdown heading line when no label is given", () => {
+    const run = admitted({
+      runId: "a1",
+      agent: "reviewer",
+      task: "# 发散维度取证\n\n正文从这里开始，含全部上下文。",
+      background: true,
+    });
+    expect(displayTitle(run)).toBe("发散维度取证");
+  });
+
+  it("falls back to the summarized first line, else empty", () => {
+    const run = admitted({
+      runId: "a1",
+      agent: "explore",
+      task: "Repo: /tmp/x\n找渲染路径",
+      background: true,
+    });
+    expect(displayTitle(run)).toBe("找渲染路径");
+    const empty = admitted({
+      runId: "a2",
+      agent: "explore",
+      task: "",
+      background: true,
+    });
+    expect(displayTitle(empty)).toBe("");
   });
 });
 
@@ -952,6 +1166,20 @@ describe("toolStepLabel", () => {
     expect(label).not.toBeNull();
     expect(label?.startsWith("bash ")).toBe(true);
     expect(visibleWidth(label ?? "")).toBeLessThanOrEqual(48);
+  });
+
+  it("keeps the basename when a long absolute path exceeds the label cap", () => {
+    const label = toolStepLabel({
+      type: "tool_execution_start",
+      toolName: "read",
+      args: {
+        path: "/Users/ming.chen/.pi/agent/sessions/--Users-x--/2026-12-15T03-23-28-435Z_01a277ba.jsonl",
+      },
+    });
+    expect(label).not.toBeNull();
+    expect(visibleWidth(label ?? "")).toBeLessThanOrEqual(48);
+    expect(label).toContain("01a277ba.jsonl");
+    expect(label).toContain("…");
   });
 
   it("takes only the first line of a bash command", () => {

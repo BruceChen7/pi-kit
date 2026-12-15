@@ -56,6 +56,28 @@ describe("truncateTask / toLedgerEntry", () => {
     });
     expect(JSON.stringify(built)).not.toContain("resultText");
   });
+
+  it("stores an explicit title when present and omits it when absent", () => {
+    const withTitle = toLedgerEntry({
+      runId: "r1",
+      event: "start",
+      agent: "reviewer",
+      task: "你是一个只读复盘视角（判断），在给一次会话取证。……长 prompt",
+      title: "判断维度取证",
+      at: 5,
+    });
+    expect(withTitle.title).toBe("判断维度取证");
+
+    const without = toLedgerEntry({
+      runId: "r2",
+      event: "start",
+      agent: "reviewer",
+      task: "做取证",
+      title: "",
+      at: 6,
+    });
+    expect(without).not.toHaveProperty("title");
+  });
 });
 
 describe("ledgerEntriesOf", () => {
@@ -93,6 +115,22 @@ describe("ledgerEntriesOf", () => {
     ).toEqual([
       { runId: "r1", event: "start", agent: "unknown", task: "", at: 0 },
     ]);
+  });
+
+  it("reads an optional title and tolerates missing or non-string titles", () => {
+    const entries = ledgerEntriesOf([
+      customEntry({
+        runId: "r1",
+        event: "start",
+        task: "t",
+        title: "判断维度取证",
+        at: 1,
+      }),
+      customEntry({ runId: "r2", event: "start", title: 42, at: 2 }),
+    ]);
+
+    expect(entries[0]?.title).toBe("判断维度取证");
+    expect(entries[1]).not.toHaveProperty("title");
   });
 });
 
@@ -166,5 +204,20 @@ describe("renderUnsettled", () => {
     expect(text).toContain("- r1 explore: count dirs");
     expect(text).toContain("中间回答");
     expect(text).toContain("Nothing was resumed");
+  });
+
+  it("prefers the explicit title over the stored task text", () => {
+    const text = renderUnsettled([
+      {
+        runId: "r1",
+        agent: "reviewer",
+        task: "你是一个只读复盘视角（判断），在给一次会话做 retro 取证，你没看过主对话",
+        title: "判断维度取证",
+        startedAt: 10,
+      },
+    ]);
+
+    expect(text).toContain("- r1 reviewer: 判断维度取证");
+    expect(text).not.toContain("只读复盘视角");
   });
 });

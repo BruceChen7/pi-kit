@@ -5,7 +5,12 @@
  * core.renderTranscript 产出。两处都不画边框 —— 边框归 Shell 的 panelPainter。
  */
 
-import { activeRuns, formatElapsed, type SubagentState } from "./core.ts";
+import {
+  activeRuns,
+  displayTitle,
+  formatElapsed,
+  type SubagentState,
+} from "./core.ts";
 
 export type RunOption = { label: string; runId: string };
 
@@ -16,10 +21,12 @@ export function renderRunOptions(
 ): RunOption[] {
   return activeRuns(state).map((run) => {
     const step = run.step ? ` · ${run.step}` : "";
+    const title = displayTitle(run);
+    const titlePart = title === "" ? "" : ` · ${title}`;
     const elapsed = formatElapsed((run.endedAt ?? now) - run.startedAt);
     return {
       runId: run.runId,
-      label: `${run.agent} ${run.runId} · ${run.status} · ${elapsed}${step}`,
+      label: `${run.agent} ${run.runId} · ${run.status}${titlePart} · ${elapsed}${step}`,
     };
   });
 }
@@ -41,9 +48,10 @@ export function renderFleetFallback(
   if (runs.length === 0) return renderEmptyFleetMessage(state);
   return runs
     .slice(0, maxLines)
-    .map(
-      (run) =>
-        `${run.runId} ${run.agent} ${run.status}${run.step ? ` · ${run.step}` : ""}`,
-    )
+    .map((run) => {
+      const title = displayTitle(run);
+      const titlePart = title === "" ? "" : ` · ${title}`;
+      return `${run.runId} ${run.agent} ${run.status}${titlePart}${run.step ? ` · ${run.step}` : ""}`;
+    })
     .join("\n");
 }

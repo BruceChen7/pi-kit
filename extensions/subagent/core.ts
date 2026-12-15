@@ -30,6 +30,8 @@ export type SubagentRun = {
   runId: string;
   agent: string;
   task: string;
+  /** 派发方显式给的短标题（admit 时已归一化）；缺省时显示层从 task 派生（displayTitle）。 */
+  title?: string;
   status: RunStatus;
   startedAt: number;
   endedAt?: number;
@@ -62,6 +64,8 @@ export type AdmitRequest = {
   runId: string;
   agent: string;
   task: string;
+  /** 可选显式短标题；归一化只在 admit 做一次，存进 SubagentRun.title。 */
+  title?: string;
   background: boolean;
 };
 
@@ -267,10 +271,12 @@ export function admit(
   maxConcurrent: number = DEFAULT_MAX_CONCURRENT,
   now: number = Date.now(),
 ): { state: SubagentState; outcome: "running" | "queued" } {
+  const title = normalizeTitle(request.title);
   const run: SubagentRun = {
     runId: request.runId,
     agent: request.agent,
     task: request.task,
+    ...(title === undefined ? {} : { title }),
     status: "queued",
     startedAt: now,
     step: null,
@@ -545,6 +551,45 @@ export function truncateToColumns(
 }
 
 /**
+ * 中间截断并保留尾部：区分信息常在尾部（文件名、runId 后段），
+ * 头截只剩共有前缀（`/Users/…/agent/sessions/…`）。头占约四成、尾占六成。
+ */
+export function truncateMiddleToColumns(
+  text: string,
+  maxCols: number,
+  ellipsis = "…",
+): string {
+  if (maxCols <= 0) return "";
+  if (visibleWidth(text) <= maxCols) return text;
+
+  const ellipsisWidth = visibleWidth(ellipsis);
+  if (ellipsisWidth >= maxCols)
+    return ellipsisWidth === maxCols ? ellipsis : "";
+
+  const budget = maxCols - ellipsisWidth;
+  const segments = [...graphemes.segment(text)].map((part) => part.segment);
+  const headBudget = Math.floor(budget * 0.4);
+  let head = "";
+  let headUsed = 0;
+  for (const segment of segments) {
+    const width = visibleWidth(segment);
+    if (headUsed + width > headBudget) break;
+    head += segment;
+    headUsed += width;
+  }
+  let tail = "";
+  let tailUsed = 0;
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const segment = segments[i] ?? "";
+    const width = visibleWidth(segment);
+    if (tailUsed + width > budget - headUsed) break;
+    tail = segment + tail;
+    tailUsed += width;
+  }
+  return `${head}${ellipsis}${tail}`;
+}
+
+/**
  * 派发 prompt 的样板行：父级模板常把 Repo:/cwd/预算说明写在最前，
  * 五块并行派发时这几行全同 — 拿它当任务摘要，五条进度行长得一模一样。
  */
@@ -577,6 +622,66 @@ export function summarizeTask(task: string): string {
   return line.replace(/^(task|任务)\s*[:：]\s*/i, "").replace(/\s+/g, " ");
 }
 
+/** 标题存储上限（显示列）；与 step 标签同档，保证任何消费者拿到的标题都放得下。 */
+export const TITLE_MAX_COLS = 48;
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: 终端转义序列本来就以 ESC 开头
+const ANSI_PATTERN = /\u001b\[[0-9;]*[A-Za-z]/g;
+const TITLE_LEADING_ORPHANS = /^[）)］\]｝}」』】。，、：；:;·—–\-/|]+/;
+const TITLE_TRAILING_ORPHANS = /[，。、：；:;·—–\-/|]+$/;
+
+/**
+ * 标题归一化（唯一入口，admit 调用）：去 ANSI、折叠空白、剥首尾孤儿标点、
+ * 超长按列截断。空结果归一成 undefined —— 不存空标题，下游免检。
+ * 幂等：对已归一化的标题再跑一遍结果不变。
+ */
+export function normalizeTitle(raw: string | undefined): string | undefined {
+  if (raw === undefined) return undefined;
+  const cleaned = raw
+    .replace(ANSI_PATTERN, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(TITLE_LEADING_ORPHANS, "")
+    .replace(TITLE_TRAILING_ORPHANS, "")
+    .trim();
+  if (cleaned === "") return undefined;
+  return truncateToColumns(cleaned, TITLE_MAX_COLS);
+}
+
+const TITLE_LABEL_LINE = /^(?:title|标题|task|任务)\s*[:：]\s*(.+)$/i;
+const TITLE_HEADING_LINE = /^#{1,6}\s+(.+)$/;
+
+/**
+ * 从 task 里派生标题（无显式 title 时的兜底）：显式标签行 / Markdown 标题行
+ * 优先，其次 summarizeTask 的首行口径。派生结果同样过 normalizeTitle，
+ * 保证显示层拿到的永远是可独立成文的短文本。
+ */
+function derivedTitle(task: string): string {
+  const lines = task
+    .split("\n")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0)
+    .slice(0, 8);
+  for (const line of lines) {
+    const label = TITLE_LABEL_LINE.exec(line)?.[1];
+    const heading = TITLE_HEADING_LINE.exec(line)?.[1];
+    const candidate = normalizeTitle(label ?? heading);
+    if (candidate !== undefined) return candidate;
+  }
+  return normalizeTitle(summarizeTask(task)) ?? "";
+}
+
+/**
+ * 显示标题的唯一真源：显式 title（已归一化，防御性再归一以覆盖手工构造的 run）
+ * 优先，其次从 task 派生。widget / fleet / ledger 都走这里，不各自猜。
+ */
+export function displayTitle(run: Pick<SubagentRun, "task" | "title">): string {
+  return normalizeTitle(run.title) ?? derivedTitle(run.task);
+}
+
+const hasExplicitTitle = (run: SubagentRun): boolean =>
+  normalizeTitle(run.title) !== undefined;
+
 /**
  * 右列：排队只报排队；静默时报静默时长，并把上一步(带目标)留在后面 —
  * 光说 quiet 不说它停在哪一步，读者没法判断是真卡住还是在等一个长命令。
@@ -584,14 +689,25 @@ export function summarizeTask(task: string): string {
 function widgetRight(run: SubagentRun, now: number): string {
   const elapsed = formatElapsed((run.endedAt ?? now) - run.startedAt);
   const quietMs = quietMsFor(run, now);
-  const stepTail = run.step ? `  ${run.step}` : "";
-  const text =
+  const head =
     run.status === "queued"
       ? `queued ${elapsed}`
       : quietMs >= QUIET_AFTER_MS
-        ? `${elapsed}  quiet ${formatElapsed(quietMs)}${stepTail}`
-        : `${elapsed}  ${run.step ?? "no tool yet"}`;
-  return truncateToColumns(text, WIDGET_RIGHT_MAX);
+        ? `${elapsed}  quiet ${formatElapsed(quietMs)}`
+        : elapsed;
+  if (run.status === "queued") return truncateToColumns(head, WIDGET_RIGHT_MAX);
+
+  // 先给 step 分配剩下的列再截：elapsed/quiet 前缀不参与截断；
+  // 路径型 step 中截保尾（basename），其余头截保语义起点。
+  const step = run.step ?? "no tool yet";
+  const stepBudget = Math.max(
+    0,
+    WIDGET_RIGHT_MAX - visibleWidth(head) - WIDGET_GAP,
+  );
+  const fitted = step.includes("/")
+    ? truncateMiddleToColumns(step, stepBudget)
+    : truncateToColumns(step, stepBudget);
+  return fitted === "" ? head : `${head}${" ".repeat(WIDGET_GAP)}${fitted}`;
 }
 
 /**
@@ -601,6 +717,27 @@ function widgetRight(run: SubagentRun, now: number): string {
  * 单条、任务全同、或剥完剩余不足 2 字时不剥：那时前缀本身就是内容。
  */
 const TASK_PREFIX_SEP = /[\s（(—\-:：、/·|]/;
+
+/**
+ * 剥剩部分能否独立成题：首分句内闭括号不许超过开括号（否则是「判断），在…」式残句）、
+ * 可见宽 ≥6、首分句互不相同（剥了仍分不出就白剥）。任一不过整批不剥 ——
+ * 宁可显示共同句首，也不能显示谁都认不出的中段残片。
+ */
+function canStandaloneStripped(stripped: readonly string[]): boolean {
+  const firstSentences: string[] = [];
+  for (const rest of stripped) {
+    if (rest === "") continue;
+    if (visibleWidth(rest) < 6) return false;
+    const first = rest.split(/[，。；;]/)[0] ?? rest;
+    if (first.trim().length < 2) return false;
+    const opens = first.split(/[（(]/).length - 1;
+    const closes = first.split(/[）)]/).length - 1;
+    if (closes > opens) return false;
+    firstSentences.push(first);
+  }
+  return new Set(firstSentences).size === firstSentences.length;
+}
+
 function stripSharedTaskPrefix(tasks: readonly string[]): string[] {
   const nonEmpty = tasks.filter((task) => task !== "");
   if (nonEmpty.length < 2) return [...tasks];
@@ -638,6 +775,7 @@ function stripSharedTaskPrefix(tasks: readonly string[]): string[] {
   });
   if (!stripped.every((task, i) => tasks[i] === "" || task.length >= 2))
     return [...tasks];
+  if (!canStandaloneStripped(stripped)) return [...tasks];
   return stripped;
 }
 
@@ -687,14 +825,31 @@ export function renderWidgetLines(
   if (shown.length === 0) return [header];
 
   const rights = shown.map((run) => widgetRight(run, now));
-  const rightMax = Math.max(...rights.map((right) => visibleWidth(right)));
-  const leftCap = WIDGET_LINE_BUDGET - rightMax - WIDGET_GAP;
 
-  const displayTasks = stripSharedTaskPrefix(
-    shown.map((run) => summarizeTask(run.task)),
+  // 标题走 displayTitle 真源；共同前缀剥离只作用于派生标题组，
+  // 显式标题原样显示、绝不改写（派发方给的标题不是用来猜的）。
+  const titles = shown.map((run) => displayTitle(run));
+  const derivedIndexes = shown.flatMap((run, index) =>
+    hasExplicitTitle(run) ? [] : [index],
   );
+  const strippedDerived = stripSharedTaskPrefix(
+    derivedIndexes.map((index) => titles[index] ?? ""),
+  );
+  const derivedPosition = new Map(
+    derivedIndexes.map((index, position) => [index, position]),
+  );
+  const displayTasks = titles.map((title, index) => {
+    const position = derivedPosition.get(index);
+    return position === undefined
+      ? title
+      : (strippedDerived[position] ?? title);
+  });
 
   const rows = shown.map((run, index) => {
+    // 逐行预算：本行右列多长，本行标题就剩多少。一行长 step 不再饿死其他行，
+    // 行总宽仍由下面的 gap 补齐到预算，对齐不变。
+    const leftCap =
+      WIDGET_LINE_BUDGET - visibleWidth(rights[index] ?? "") - WIDGET_GAP;
     const left = widgetLeft(
       run,
       displayTasks[index] ?? "",
@@ -1021,5 +1176,8 @@ export function toolStepLabel(
         : undefined;
   const label =
     target === undefined ? event.toolName : `${event.toolName} ${target}`;
-  return truncateToColumns(label, STEP_LABEL_MAX_COLS);
+  // 路径型目标中截保尾：头截到 48 列时 basename 已掉在截断点外（cwd 外长路径）。
+  return target?.includes("/")
+    ? truncateMiddleToColumns(label, STEP_LABEL_MAX_COLS)
+    : truncateToColumns(label, STEP_LABEL_MAX_COLS);
 }

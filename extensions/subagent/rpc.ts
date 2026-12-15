@@ -41,7 +41,13 @@ export type RpcReply =
   | { version: 1; id: string; ok: false; error: string };
 
 export type RpcAction =
-  | { kind: "run"; agent?: string; task: string; background: boolean }
+  | {
+      kind: "run";
+      agent?: string;
+      task: string;
+      title?: string;
+      background: boolean;
+    }
   | { kind: "stop"; runId: string }
   | { kind: "steer"; runId: string; text: string };
 
@@ -194,12 +200,14 @@ export function handleRpc(
       const task = asText(params?.task);
       if (!task) return fail(request.id, "run requires params.task");
       const agent = asText(params?.agent);
+      const title = asText(params?.title);
       return {
         ...reply({ accepted: true, agent: agent ?? "general" }),
         action: {
           kind: "run",
           agent,
           task,
+          ...(title === undefined ? {} : { title }),
           background: asBoolean(params?.background) ?? true,
         },
       };

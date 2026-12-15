@@ -59,6 +59,7 @@ import {
   DEFAULT_MAX_CONCURRENT,
   deliveryFor,
   detachToBackground,
+  displayTitle,
   eventToTranscriptLine,
   FOREGROUND_DETACH_MS,
   findRun,
@@ -606,6 +607,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       void runTask({
         agent: action.agent,
         task: action.task,
+        title: action.title,
         background: action.background,
       }).catch((error: unknown) =>
         log.warn("rpc run rejected", {
@@ -741,6 +743,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
           event,
           agent: run.agent,
           task: run.task,
+          title: run.title,
           at: Date.now(),
           ...extra,
         }),
@@ -930,6 +933,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   const runTask = async (input: {
     agent?: string;
     task: string;
+    title?: string;
     background: boolean;
     /** 拿到 runId 的时机早于 run 结束，foreground 调用靠它绑定 onUpdate。 */
     onRunId?: (runId: string) => void;
@@ -953,6 +957,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         runId,
         agent: profile.name,
         task: input.task,
+        title: input.title,
         background: input.background,
       },
       maxConcurrent,
@@ -1086,8 +1091,10 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   const describeRun = (runId: string): string => {
     const run = findRun(state, runId);
     if (!run) return `unknown run "${runId}"`;
+    const title = displayTitle(run);
+    const titlePart = title === "" ? "" : ` · ${title}`;
     const tail = run.step ? ` · ${run.step}` : "";
-    return `${run.runId} ${run.agent} ${run.status}${tail}`;
+    return `${run.runId} ${run.agent} ${run.status}${titlePart}${tail}`;
   };
 
   const waitForRuns = async (
@@ -1156,11 +1163,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       "Actions: run (default) starts an agent; list shows active runs; status shows one run; stop cancels one and hands back what the child had already found (its last words, tool trail, files touched).",
       "To block until runs finish, call the separate subagent_wait tool; it is model-only on purpose, because a script's return value is not evidence that the model received the result. `/subagent doctor` prints the resolved profiles and config.",
       "Children cannot see this conversation, so put the whole task in `task`.",
+      "Also give each run a short `title` naming what it is for (a few words); it is only for the progress UI, so the child never sees it as instructions — keep the full prompt in `task`.",
       "Background runs (default) return immediately and report back when finished.",
       `A foreground run (background:false) holds this session until the child settles or ${FOREGROUND_DETACH_MS / 60_000} minutes pass; after that it is moved to the background and its result arrives as a message. Use foreground only for a task that finishes in a couple of minutes.`,
       "Give the child a budget in `task`: which files to read, what to produce, and how long the answer should be. An unbounded task is what turns a 5-minute delegation into a 45-minute one.",
     ].join(" "),
     promptGuidelines: [
+      "Give every subagent run a short `title` (what this run is for, in a few words) so progress lists can tell parallel runs apart; the full instructions still go in `task`.",
       "To wait for background runs, call the subagent_wait tool. Never sleep or poll in bash to wait for a subagent; one wait call returns every requested result.",
       'A wait that times out means the child is slow, not that it finished. Report the elapsed time, do other work or end the turn, and wait again only when you have nothing else to do; use action "status" or "stop" on a run that shows `quiet`.',
     ],
@@ -1179,6 +1188,12 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       task: Type.Optional(
         Type.String({
           description: "Self-contained task for the child. Required for run.",
+        }),
+      ),
+      title: Type.Optional(
+        Type.String({
+          description:
+            "Short display title for progress UI, a few words naming what this run is for (e.g. 「判断维度取证」). Optional; derived from task when omitted.",
         }),
       ),
       background: Type.Optional(
@@ -1271,6 +1286,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
             outcome = await runTask({
               agent: params.agent,
               task,
+              title: params.title,
               background,
               onRunId: (runId) => {
                 startedRunId = runId;

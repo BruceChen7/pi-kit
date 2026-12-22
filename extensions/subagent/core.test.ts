@@ -967,7 +967,7 @@ describe("renderDoctor", () => {
         }),
       ],
       maxConcurrent: 4,
-      hostKind: "pi-web",
+      hostKind: "android",
       customPanels: false,
       parentModel: "opencode-go/deepseek-v4.1-flash",
       parentThinking: "max",
@@ -975,7 +975,7 @@ describe("renderDoctor", () => {
     }).join("\n");
 
     expect(lines).toContain("/repo/.pi/agents");
-    expect(lines).toContain("host: pi-web (customPanels: false)");
+    expect(lines).toContain("host: android (customPanels: false)");
     expect(lines).toContain(
       "reviewer [builtin] tools=read,grep model=(inherit) thinking=(inherit)",
     );

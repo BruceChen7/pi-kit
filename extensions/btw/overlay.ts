@@ -56,13 +56,13 @@ function matchesBtwFocusKey(data: string): boolean {
 const CHROME_LINES = 7; // top border, title, rule, status, input, hints, bottom border
 const MIN_CONTENT_LINES = 4;
 
-/** 宿主管不了真实终端时用的行数（pi-web 的 headless stub 是 40）。 */
+/** 宿主管不了真实终端时用的行数（固定 30 行）。 */
 const FALLBACK_TERMINAL_ROWS = 30;
 
 export type BtwOverlayOptions = {
-  /** 外框策略：pi-web 这类宿主自带外框且会撕掉自绘的框 → "borderless"。 */
+  /** 外框策略：自带外框且会撕掉自绘框的宿主 → "borderless"。 */
   chrome: PanelChrome;
-  /** 宿主固定行数（pi-web 为 40）；undefined 时读真实终端。 */
+  /** 宿主固定行数（android 为 40）；undefined 时读真实终端。 */
   rows: number | undefined;
 };
 
@@ -184,7 +184,7 @@ export class BtwOverlayComponent implements Component, Focusable {
 
   private ruleLine(innerWidth: number): string {
     if (this.chrome === "borderless") {
-      // 裸横线：pi-web 只丢"整行都是带角的框"的行。
+      // 裸横线：去框宿主只丢"整行都是带角的框"的行。
       return this.theme.fg("border", "─".repeat(Math.max(1, innerWidth)));
     }
     return this.theme.fg("border", `├${"─".repeat(Math.max(1, innerWidth))}┤`);

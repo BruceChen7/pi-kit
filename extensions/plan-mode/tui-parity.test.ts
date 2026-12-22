@@ -14,7 +14,7 @@ import {
 import { TUI_CALL_BASELINE } from "./tui-call-baseline.js";
 
 /**
- * TUI 基线（characterization）：为 pi-web 做的适配不得改变终端下的输出，逐条固定
+ * TUI 基线（characterization）：宿主适配不得改变终端下的输出，逐条固定
  * `setStatus` / `setWidget` 的顺序、key、行数与行内容（含 ANSI 主题包装）。
  *
  * 只有确实要让 TUI 有意变更时才重新录制：
@@ -113,11 +113,8 @@ import type { UiCall } from "./test-harness.js";
 `;
 
 beforeEach(() => {
-  // 宿主判定必须走“无标记 + 无逃生口 ⇒ tui”，否则基线不再代表终端。
+  // 宿主判定必须走“无逃生口 ⇒ tui”，否则基线不再代表终端。
   delete process.env.PI_KIT_UI_HOST;
-  delete (globalThis as Record<PropertyKey, unknown>)[
-    Symbol.for("@agegr/pi-web/session-liveness/v1")
-  ];
 });
 
 if (process.env.PLAN_MODE_RECORD_TUI_PARITY === "1") {

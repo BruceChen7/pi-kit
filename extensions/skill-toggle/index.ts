@@ -870,7 +870,7 @@ export class SkillTogglePicker {
     private onToggle: (skill: Skill) => void,
     private onClose: () => void,
     private onUpdate: () => void,
-    /** 外框策略（见 shared/panel-chrome.ts）：pi-web 这类宿主传 "borderless"。 */
+    /** 外框策略（见 shared/panel-chrome.ts）：自带外框的宿主传 "borderless"。 */
     private chrome: PanelChrome = "boxed",
   ) {
     this.filtered = skills;

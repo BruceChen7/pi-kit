@@ -1,17 +1,11 @@
 .PHONY: help install install-all install-plugins install-skills install-third-party \
 	install-clis install-opencli-adapters update-clis update-peer-deps update-skills test lint \
-	package-settings restore-settings pi-web pi-web-restart pi-web-stop pi-web-update \
+	package-settings restore-settings \
 	doop-start doop-stop doop-update
 
 PLUGIN_SCOPE ?= --library
 THIRD_PARTY_MODE ?= --install-only
 SKILLS_COMMAND ?= import
-PORT ?= 30141
-# Pi Web npm registry. Pinned to the public registry on purpose: a NODE_OPTIONS
-# security hook rewrites `npm install` to an internal mirror that lags behind
-# (it would install an older pi-web than the one already present). Pass an
-# explicit registry here and the hook skips its probe.
-PI_WEB_REGISTRY ?= https://registry.npmjs.org/
 DOOP_DIR ?= doop-docker
 
 help:
@@ -29,11 +23,6 @@ help:
 	@echo "  make restore-settings       Restore extension settings + plugin data + qmd config + teach data from a package-settings zip"
 	@echo "                              (ZIP=<zip-or-dir> | DRY_RUN=1 preview | NO_BACKUP=1 skip .bak backups)"
 	@echo ""
-	@echo "  make pi-web                  Start Pi Web detached (PORT=$(PORT)) with the browser open"
-	@echo "  make pi-web-restart          Stop the instance on PORT, then start it detached again"
-	@echo "  make pi-web-stop             Stop the Pi Web instance on PORT"
-	@echo "  make pi-web-update           Upgrade the global pi-web install (registry: $(PI_WEB_REGISTRY))"
-	@echo ""
 	@echo "  make doop-start              Start local doop container (host :4300; first run builds)"
 	@echo "  make doop-stop               Stop local doop container (bind-mounted data stays)"
 	@echo "  make doop-update             Rebuild doop (DOOP_REF=tag|sha, default v0.15.0)"
@@ -42,8 +31,7 @@ help:
 	@echo "  make install"
 	@echo "  make install-plugins PLUGIN_SCOPE=--project"
 	@echo "  make install-third-party THIRD_PARTY_MODE=--enable-defaults"
-	@echo "  make pi-web"
-	@echo "  make pi-web-update"
+	@echo "  make doop-start"
 
 install: install-all
 
@@ -78,20 +66,6 @@ restore-settings:
 
 update-skills:
 	./skills/migrate.sh update
-
-pi-web:
-	node scripts/pi-web-daemon.mjs start --port $(PORT)
-
-pi-web-restart:
-	node scripts/pi-web-daemon.mjs restart --port $(PORT)
-
-pi-web-stop:
-	pi-web stop --port $(PORT)
-
-pi-web-update:
-	npm install -g @agegr/pi-web@latest --registry=$(PI_WEB_REGISTRY)
-	@pi-web --version
-	@echo "Restart to load it: make pi-web-restart"
 
 test:
 	npm test

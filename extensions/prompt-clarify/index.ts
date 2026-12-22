@@ -24,7 +24,7 @@ import { SYSTEM_PROMPT } from "./prompt.ts";
 const USAGE =
   "Usage: /clarify <idea> | /clarify | /clarify revert | add -clarify anywhere in the message";
 
-/** 宿主读不到输入框草稿时的提示（pi-web 的 getEditorText() 恒为 ""）。 */
+/** 宿主读不到输入框草稿时的提示（不可读草稿的宿主 getEditorText() 恒为 ""）。 */
 const USAGE_NO_COMPOSER_READ =
   "This host cannot read the composer — pass the text explicitly: /clarify <idea>";
 
@@ -174,7 +174,7 @@ async function putRewriteInEditor(raw: string, ctx: ClarifyUi): Promise<void> {
   }
 
   if (ctx.hasUI && typeof ctx.ui.setEditorText === "function") {
-    // 只有宿主真能读回草稿时才记旧值：pi-web 的 getEditorText() 恒为 ""，
+    // 只有宿主真能读回草稿时才记旧值：不可读草稿的宿主 getEditorText() 恒为 ""，
     // 把它当“编辑器是空的”会让 /clarify revert 抹掉用户正在写的草稿。
     lastBefore = uiHostProfile(ctx).editorText.read
       ? readEditorText(ctx)

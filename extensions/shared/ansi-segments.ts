@@ -2,8 +2,8 @@
  * 语义逐条对齐实测过的参考实现：
  * - 样式位与重置码对齐 `pi-tui/dist/utils.js` 的 `AnsiCodeTracker`
  * - 颜色覆盖 16 / 256 / truecolor，hex 换算对齐 pi 的 `ansi-to-html.js`
- * - **每行独立解析**：pi-web 每行一个 `<AnsiText>`（各自 `new AnsiUp()`），状态不跨行，
- *   Android 必须与它一致，否则同一份扩展输出两端长得不一样。
+ * - **每行独立解析**：每行状态不跨行，Android 按同一口径渲染，
+ *   否则同一份扩展输出两端长得不一样。
  */
 
 export type AnsiColor =
@@ -336,7 +336,7 @@ const applyEscape = (
   return 2;
 };
 
-/** 解析一行 ANSI 文本；每行状态独立（与 pi-web 的逐行渲染一致）。 */
+/** 解析一行 ANSI 文本；每行状态独立。 */
 export const parseAnsiLine = (line: string): AnsiSegment[] => {
   const segments: AnsiSegment[] = [];
   const style = createStyle();

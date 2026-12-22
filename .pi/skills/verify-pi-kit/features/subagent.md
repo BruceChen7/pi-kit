@@ -10,7 +10,7 @@ The subagent plugin runs child agents and exposes them through `/agents`. The li
 ## How to get to it (user POV)
 
 - Type `/agents` in any Pi session.
-- In a host without custom panels the command notifies a flat list instead of opening the overlay. Only the TUI, or `PI_KIT_UI_HOST` pointing at a panel host, reaches the overlay: this plugin resolves the host from `mode`, `hasUI`, and `PI_KIT_UI_HOST` only, without the pi-web marker, so pi-web (which reports `mode: rpc`) also gets the flat list.
+- In a host without custom panels the command notifies a flat list instead of opening the overlay. Only the TUI, or `PI_KIT_UI_HOST` pointing at a panel host, reaches the overlay: this plugin resolves the host from `mode`, `hasUI`, and `PI_KIT_UI_HOST` only.
 
 ## Driving it with verify-plugin
 

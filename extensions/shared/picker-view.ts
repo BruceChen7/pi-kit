@@ -3,7 +3,7 @@
  *
  * 只做字符串拼装，不读终端、不处理按键，因此可以直接单测行宽与截断。
  * 外框不在这里定死：交给 `panel-chrome.ts`，按宿主能力选 boxed（TUI 房规）或
- * borderless（pi-web 这类自带外框的宿主）。其余行样式与既有观感一致。
+ * borderless（自带外框的宿主）。其余行样式与既有观感一致。
  */
 
 import { CURSOR_MARKER } from "@earendil-works/pi-tui";
@@ -47,11 +47,11 @@ export type PickerView = {
   pageSize?: number;
   /**
    * 外框策略（见 panel-chrome.ts）：默认 `boxed`（TUI 观感不变）；
-   * pi-web 这类宿主自带外框且会撕掉自绘的框 → 传 `borderless`。
+   * 自带外框且会撕掉自绘框的宿主 → 传 `borderless`。
    */
   chrome?: PanelChrome;
   /**
-   * 是否在搜索框发 CURSOR_MARKER。宿主从不设置 `focused`（pi-web）时无处可用：
+   * 是否在搜索框发 CURSOR_MARKER。宿主从不设置 `focused` 时无处可用：
    * 既不亮光标，宿主还会把标记删掉，所以那边传 false。
    */
   emitCursorMarker?: boolean;

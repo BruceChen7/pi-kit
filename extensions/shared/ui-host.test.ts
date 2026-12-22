@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  PI_WEB_HOST_SYMBOL,
   parseUiHostOverride,
   profileForHostKind,
   resolveUiHostProfile,
@@ -44,56 +43,7 @@ describe("resolveUiHostProfile", () => {
     expect(resolveUiHostProfile({ mode: "unknown-host" }).kind).toBe("tui");
   });
 
-  it("recognises pi-web over rpc and keeps its real capabilities", () => {
-    const profile = resolveUiHostProfile({
-      mode: "rpc",
-      hasUI: true,
-      piWebMarker: { version: 1 },
-    });
-    expect(profile.kind).toBe("pi-web");
-    // 真的能画面板：这是本档案存在的理由。
-    expect(profile.customPanels).toBe(true);
-    expect(profile.widgets).toEqual({
-      lines: true,
-      factory: true,
-      // 没有文档化的条数上限。
-      lineLimit: null,
-      placements: "both",
-      // shelf 上只有 chip：内容要点开才看到。
-      contentVisibleWithoutInteraction: false,
-      // pi-web 只在 widget 挂载时展开首个 2..3 行的 widget（见 ui-host.ts 实测依据）。
-      autoExpandedLines: { min: 2, max: 3 },
-    });
-    expect(profile.dialogs).toBe(true);
-    // 没有终端可写：通知交给宿主的 NoticeShelf。
-    expect(profile.notifications).toBe("host-ui");
-    // 但它的面板会自己去框、且从不 invalidate / 从不设 focused。
-    expect(profile.panelChrome).toBe("borderless");
-    expect(profile.panelWidth).toBe(92);
-    expect(profile.terminal).toEqual({ columns: 92, rows: 40 });
-    expect(profile.panelNormalizesFrame).toBe(true);
-    expect(profile.callsInvalidate).toBe(false);
-    expect(profile.setsFocused).toBe(false);
-    // 主题是无色的 PLAIN_TEXT_THEME。
-    expect(profile.themeColors).toBe(false);
-    // 终端独占能力一概没有。
-    expect(profile.editorText).toEqual({ read: false, write: true });
-    expect(profile.editorComponent).toBe(false);
-    expect(profile.autocomplete).toBe(false);
-    expect(profile.footerHeader).toBe(false);
-    expect(profile.terminalSuspend).toBe(false);
-  });
-
-  it("refuses to trust a pi-web marker of an unknown version", () => {
-    expect(
-      resolveUiHostProfile({ mode: "rpc", piWebMarker: { version: 2 } }).kind,
-    ).toBe("generic-rpc");
-    expect(resolveUiHostProfile({ mode: "rpc", piWebMarker: {} }).kind).toBe(
-      "generic-rpc",
-    );
-  });
-
-  it("gives android pi-web's contract without the terminal chrome", () => {
+  it("gives android its own contract without the terminal chrome", () => {
     const profile = resolveUiHostProfile({ envOverride: "android" });
     expect(profile.kind).toBe("android");
     expect(profile.customPanels).toBe(true);
@@ -120,16 +70,6 @@ describe("resolveUiHostProfile", () => {
     expect(profile.terminalSuspend).toBe(false);
     expect(profile.callsInvalidate).toBe(false);
     expect(profile.setsFocused).toBe(false);
-  });
-
-  it("prefers the android override over the pi-web marker", () => {
-    const profile = resolveUiHostProfile({
-      mode: "rpc",
-      hasUI: true,
-      piWebMarker: { version: 1 },
-      envOverride: "android",
-    });
-    expect(profile.kind).toBe("android");
   });
 
   it("parses android as a host override, case-insensitively", () => {
@@ -185,9 +125,9 @@ describe("resolveUiHostProfile", () => {
     const profile = resolveUiHostProfile({
       mode: "tui",
       hasUI: true,
-      envOverride: "pi-web",
+      envOverride: "android",
     });
-    expect(profile.kind).toBe("pi-web");
+    expect(profile.kind).toBe("android");
     expect(
       resolveUiHostProfile({ mode: "rpc", envOverride: " tui " }).kind,
     ).toBe("tui");
@@ -204,15 +144,9 @@ describe("resolveUiHostProfile", () => {
   });
 
   it("hands out shared read-only profiles", () => {
-    expect(profileForHostKind("pi-web")).toBe(profileForHostKind("pi-web"));
+    expect(profileForHostKind("android")).toBe(profileForHostKind("android"));
     expect(profileForHostKind("tui")).toBe(
       resolveUiHostProfile({ mode: "tui" }),
-    );
-  });
-
-  it("exposes the documented pi-web symbol", () => {
-    expect(PI_WEB_HOST_SYMBOL).toBe(
-      Symbol.for("@agegr/pi-web/session-liveness/v1"),
     );
   });
 });

@@ -2,9 +2,9 @@
  * widget-plan — 「这一次同步往宿主发什么」的纯决策（Functional Core）。
  *
  * 宿主事实驱动整个决策（编码在 `shared/ui-host.ts` 的 `WidgetSurfaces`）：
- * pi-web 只在 widget **挂载**那一刻默认展开首个 2..3 行的 widget，之后不再重判；
+ * 折叠 chip 的宿主只在 widget **挂载**那一刻默认展开区间内的行数，之后不再重判；
  * 它的 widget 内容要点开才看得见，`setStatus` 的文本才常驻。于是「让 TODO widget
- * 默认展开」的杠杆是第一次出现时先发 2..3 行、紧接着发完整列表；内容不可见时模式
+ * 默认展开」的杠杆是第一次出现时先发区间内的短行、紧接着发完整列表；内容不可见时模式
  * 文案改走状态行。
  *
  * 第三条宿主事实是数组截断：TUI 只画 `string[]` 的前 10 条，补一行
@@ -18,7 +18,7 @@ import { MODE_WIDGET_KEY, STATUS_KEY, TODO_WIDGET_KEY } from "./constants.ts";
 
 /** 本模块用到的宿主能力（`WidgetSurfaces` 的子集，赋值处会先报类型错）。 */
 export type PlanModeHostCapabilities = {
-  /** widget 内容在**不互动**时是否已经可见（pi-web 的 chip 要点开: false）。 */
+  /** widget 内容在**不互动**时是否已经可见（chip 要点开的宿主为 false）。 */
   contentVisibleWithoutInteraction: boolean;
   /** 宿主在 widget 挂载时自动展开的行数区间；null = 宿主没有这个行为。 */
   autoExpandedLines: { min: number; max: number } | null;
@@ -108,7 +108,7 @@ const widgetTransport = (
  * plan-mode 是否正在渲染一块用户可见的状态面。
  *
  * 与 badge 内容无关：只要宿主能看到 mode widget（TUI），或状态行有文本
- * （pi-web 有计划上下文），plan-mode 就是唯一渲染方。生产方据此清掉自己的
+ * （内容不可见的宿主且有计划上下文），plan-mode 就是唯一渲染方。生产方据此清掉自己的
  * footer 段。判据与 `decidePlanModeUi` 共用同一份宿主能力与内容。
  */
 export const claimsStatusSurface = (input: PlanModeUiInput): boolean =>

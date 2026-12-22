@@ -222,7 +222,7 @@ const runCli = async <T extends CliReviewDecision>(
     process.env.HERDR_ENV === "1" && !!process.env.HERDR_PANE_ID;
   const hostMode = options.hostMode ?? "browser";
   // Remote/phone runtime, an explicit Herdr pane, or a rich UI host (the pi
-  // desktop app / pi-web / a phone): the review page belongs on the reviewer's
+  // desktop app / a phone): the review page belongs on the reviewer's
   // own screen, so the URL is delivered to the client instead of opened on the
   // server. READY_FILE is the only channel the CLI offers for it, and it needs
   // SKIP_BROWSER_OPEN so nothing pops up on the server while the reviewer waits

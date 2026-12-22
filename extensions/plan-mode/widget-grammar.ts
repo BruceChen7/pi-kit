@@ -10,8 +10,8 @@
  * （行型、状态短语长度、`已交付：` 这个分段标签）都要在同一笔改动里连那边的解析器与
  * 真 payload fixture 一起改。反过来，契约外的行在那边只会降级，不会崩。
  *
- * 另一个前提是**传输**：pi-clients 收到的是 `setWidget(key, string[])` 的原始行（pi-web 的
- * 档案 `lineLimit: null`）。如果哪天 pi-web 也报条数上限，长列表会改走组件工厂
+ * 另一个前提是**传输**：pi-clients 收到的是 `setWidget(key, string[])` 的原始行（android 档案
+ * 的 `lineLimit: null`）。如果哪天宿主也报条数上限，长列表会改走组件工厂
  * （`shared/widget-lines.ts`），那边拿到的就是 headless 渲染后的行 —— 可能被折行，那是换了
  * 传输而不只是换语法，这套行型分类救不了。
  *

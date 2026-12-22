@@ -232,7 +232,7 @@ export class PlanModeController {
   // prompt read them, both after startup.
   private sessionCwd: string | null = null;
   private htmlArtifactDirsCache: string[] | null = null;
-  // pi-web 只在 widget 挂载时判定默认展开，所以“首次出现”要先发短帧（见 widget-plan.ts）。
+  // 有自动展开区间的宿主只在 widget 挂载时判定，所以“首次出现”要先发短帧（见 widget-plan.ts）。
   private todoWidgetPresent = false;
   // 别的扩展挂上来的一段状态文字（key → text），渲染态，不持久化。
   private badges = new Map<string, string>();

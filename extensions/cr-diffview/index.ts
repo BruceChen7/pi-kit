@@ -563,8 +563,8 @@ const createTuiSuspender = (tui: TUI): TerminalSuspender => ({
 const captureTuiSuspender = async (
   ctx: ExtensionContext,
 ): Promise<TerminalSuspender | null> => {
-  // 只有能把前台终端交给子进程的宿主才行：浏览器里没有“让位”这回事，
-  // 而 pi-web 的 TUI 也只是个 headless stub（没有 stop/start）。
+  // 只有能把前台终端交给子进程的宿主才行：非终端宿主里没有“让位”这回事，
+  // 而 headless 宿主的 TUI 只是 stub（没有 stop/start）。
   if (!uiHostProfile(ctx).terminalSuspend) return null;
   let captured: TUI | null = null;
   await ctx.ui.custom<void>((tui, _theme, _keybindings, done) => {

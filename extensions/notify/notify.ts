@@ -7,7 +7,7 @@
  *
  * The channel follows the host profile (`shared/ui-host.ts` → `notifications`), never the
  * environment: a terminal host writes OSC 777 (no external dependencies); a host-ui host
- * (pi-web, the nsh clients) gets `ctx.ui.notify` instead, because its stdout is not a
+ * (the nsh clients) gets `ctx.ui.notify` instead, because its stdout is not a
  * terminal anyone reads. Headless hosts get nothing.
  *
  * Supported terminals: Ghostty, iTerm2, WezTerm, rxvt-unicode
@@ -67,8 +67,7 @@ type NotifyTransportStatus = "sent" | "write-failed" | "failed" | "no-terminal";
  *
  * 不能嗅探终端：pi-clients 的 worker 跑在 macOS 终端里，子进程继承了
  * `HERDR_PANE_ID` / `TMUX` / `TERM_PROGRAM`，而且它的 stdout 并不是用户看的终端
- * —— 写进去只会落到 worker 日志。同理 "android" / "generic-rpc" 这些宿主也不该
- * 被当成 pi-web 的别名。
+ * —— 写进去只会落到 worker 日志。每个宿主都按自己的档案处理，不互相借用别名。
  */
 const resolveNotificationTransport = (
   ctx: NotifyRuntimeContext,
@@ -104,7 +103,7 @@ type NotifyRuntimeContext = {
     getBranch?: () => readonly unknown[];
     getEntries?: () => readonly unknown[];
   };
-  /** 浏览器宿主（pi-web）的 toast 通道；终端宿主不填。 */
+  /** 内容不可见宿主的 toast 通道；终端宿主不填。 */
   ui?: {
     notify?: (message: string, level?: "info" | "warning" | "error") => void;
   };
@@ -574,7 +573,7 @@ const createNotifyIdleEvent = (input: {
   ctx: input.ctx,
 });
 
-/** 浏览器宿主：把通知交给宿主 toast（pi-web 的 NoticeShelf）。 */
+/** 内容不可见宿主：把通知交给宿主 toast。 */
 const panelNotify = async (
   ctx: NotifyRuntimeContext,
   title: string,

@@ -93,7 +93,7 @@ at 10 items, and is never persisted or shown to the user.
 
 Completed runs remain visible briefly as an `已交付` task list, then clear on the next run or user turn.
 
-### The widget in pi-web vs. the TUI
+### The widget in collapsed hosts vs. the TUI
 
 The host decides where the same facts go (`controller.updateUi` reads
 `shared/ui-host.ts` and emits through the pure `widget-plan.ts`):
@@ -101,25 +101,23 @@ The host decides where the same facts go (`controller.updateUi` reads
   the TODO widget below it (`widgets.contentVisibleWithoutInteraction` is true,
   so no status-row substitute is needed). Nothing here changed:
   `tui-parity.test.ts` compares every `ctx.ui.setStatus`/`setWidget` call
-  against a baseline recorded before the pi-web adaptation.
-- **pi-web**: the shelf always shows `setStatus` text while a widget has to be
-  clicked open (`widgets.contentVisibleWithoutInteraction` is false), so the mode
-  line moves into that status row and **no mode widget is sent**. When the TODO
-  widget first appears, its first frame carries 2..3 lines and the full list
-  follows immediately: pi-web expands the first 2..3-line widget when it mounts
-  the widget row, and the second frame only replaces the content of an
-  already-expanded widget. That is the whole reason the list is visible without
-  a click — the contract (and its pi-web source references) lives in
-  `shared/ui-host.ts` (`widgets.autoExpandedLines`).
-- **Known boundary**: pi-web keeps a session (and its widgets) alive while the
-  browser has a lease, so a page reload restores the widget with its current
-  content (usually longer than 3 lines) and pi-web expands it by mount-time
-  rule only — the panel comes back collapsed. The same applies whenever another
-  extension's widget already mounted the widget row before the TODO list first
-  appeared: there is no mount moment left to catch, so the panel stays
+  against a baseline recorded before the host adaptation.
+- **Content-invisible hosts (android/nsh)**: the host always shows `setStatus`
+  text while a widget has to be clicked open
+  (`widgets.contentVisibleWithoutInteraction` is false), so the mode line moves
+  into that status row and **no mode widget is sent**. When the host profile
+  declares an `autoExpandedLines` window, the first TODO widget frame carries a
+  seed inside that window and the full list follows immediately: the host
+  expands the first in-range widget when it mounts the widget row, and the
+  second frame only replaces the content of an already-expanded widget. That
+  contract lives in `shared/ui-host.ts` (`widgets.autoExpandedLines`).
+- **Known boundary**: whenever the host keeps widgets alive across page reloads
+  and expands by mount-time rule only, a reloaded widget whose current content
+  is longer than the window comes back collapsed. The same applies whenever
+  another extension's widget already mounted the widget row before the TODO list
+  first appeared: there is no mount moment left to catch, so the panel stays
   collapsed. In both cases the status row still shows the current step and one
-  click on the TODO chip opens the list. Fixing that would need a change in
-  pi-web itself, which this extension deliberately avoids.
+  click on the TODO chip opens the list.
 - **Long lists**: the TUI draws only the first `widgets.lineLimit` entries of a
   `string[]` widget (10 in pi-coding-agent 1.5.0) and appends
   `... (widget truncated)`. A TODO list longer than that goes out as
@@ -164,7 +162,7 @@ a second footer segment. The protocol is two channels in
 `shared/internal-events.ts`:
 - the producer publishes `{type: "plan-mode.badge", cwd, key, text, ctx}`; `text:
   null` retracts it. plan-mode appends the text to the mode widget headline and
-  to the pi-web status row (separated by `·`), and ignores a badge whose `cwd`
+  to the status row (separated by `·`), and ignores a badge whose `cwd`
   is not this session's.
 - plan-mode publishes `{type: "plan-mode.status-owner", active}` whenever its
   claim on a visible surface flips. A producer that writes its own `setStatus`

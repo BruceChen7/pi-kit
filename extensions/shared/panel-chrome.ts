@@ -1,10 +1,9 @@
 /**
  * panel-chrome — 面板外框（Functional Core：value in / value out，无 IO）。
  *
- * TUI 里扩展面板自己画盒子，而 pi-web 的面板**自带外框**，还会在渲染前把扩展画的
- * 框撕掉（`pi-web/lib/ansi.ts:58-88`：整行丢弃带角的框线、剥掉行首行尾竖线），盒子
- * 只剩顶盖、行首缩进被吃掉。所以外框由宿主能力决定：`boxed` 保持 TUI 观感，
- * `borderless` 只画不会被动过的裸横线。
+ * TUI 里扩展面板自己画盒子，而自带外框的宿主还会在渲染前把扩展画的框撕掉
+ * （整行丢弃带角的框线、剥掉行首行尾竖线），盒子只剩顶盖、行首缩进被吃掉。
+ * 所以外框由宿主能力决定：`boxed` 保持 TUI 观感，`borderless` 只画不会被动过的裸横线。
  *
  * 尺寸契约：所有输出行 `visibleWidth(line) <= width`。
  */
@@ -80,7 +79,7 @@ const borderless = (): PanelPainter => ({
   innerWidth: (width) => Math.max(1, width),
   titleLine: ({ width, title, paintTitle }) =>
     paintTitle(truncateToWidth(` ${title}`, Math.max(1, width), "…", true)), // borderless 总是整行宽度
-  // 裸横线：pi-web 只丢"整行都是带角的框"的行，`───` 会留下。
+  // 裸横线：去框宿主只丢"整行都是带角的框"的行，`───` 会留下。
   ruleLine: ({ width, paintBorder }) =>
     paintBorder("─".repeat(Math.max(1, width))),
   rowLine: ({ width, content, decorate }) => {

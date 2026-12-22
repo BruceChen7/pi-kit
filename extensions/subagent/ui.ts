@@ -2,7 +2,7 @@
  * /agents 命令（Shell）。
  *
  * 列表用 `ctx.ui.select`，会话视图用 overlay。宿主不支持自定义面板时
- * （pi-web / headless / -p）退化成 notify，而不是假装能进去。
+ * （headless / -p / 无档案的 rpc）退化成 notify，而不是假装能进去。
  */
 
 import type {

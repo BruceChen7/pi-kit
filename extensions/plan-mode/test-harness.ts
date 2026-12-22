@@ -7,7 +7,6 @@ import {
   type PiKitPlannotatorReviewVerdictEvent,
   PLANNOTATOR_REVIEW_VERDICT_CHANNEL,
 } from "../shared/internal-events.js";
-import { PI_WEB_HOST_SYMBOL } from "../shared/ui-host.js";
 import {
   ACT_TODO_TOOL_NAME as ACT_MODE_TODO_TOOL,
   MODE_WIDGET_KEY as PLAN_MODE_CURRENT_MODE_WIDGET,
@@ -81,7 +80,7 @@ export type CustomEntry = {
 export type TestCtx = {
   cwd: string;
   hasUI: boolean;
-  /** 宿主模式；pi-web 与 pi 自带 rpc-mode 都报 "rpc"，pi-web 另有同进程标记。 */
+  /** 宿主模式；rpc 表示传输层不是 TUI，宿主能力由 `PI_KIT_UI_HOST` 指定。 */
   mode?: string;
   isIdle: () => boolean;
   signal?: AbortSignal;
@@ -262,26 +261,6 @@ export type UiCall =
       component?: true;
     };
 
-/** pi-web 的同进程标记（与 pi-web 真实行为一致：`mode: "rpc"` + marker）。 */
-export const markPiWebHost = (): void => {
-  (globalThis as Record<PropertyKey, unknown>)[PI_WEB_HOST_SYMBOL] = {
-    version: 1,
-  };
-};
-
-export const clearPiWebHost = (): void => {
-  delete (globalThis as Record<PropertyKey, unknown>)[PI_WEB_HOST_SYMBOL];
-};
-
-/** pi-web 宿主下的 ctx（先 `markPiWebHost()`，用完 `clearPiWebHost()`）。 */
-export const buildPiWebCtx = (
-  entries: CustomEntry[] = [],
-  branchEntries: CustomEntry[] = entries,
-): TestCtx => ({
-  ...buildCtx(entries, branchEntries),
-  mode: "rpc",
-});
-
 /** `setWidget` 收到的两种内容形态（断言只看内容，不看通道）。 */
 export type WidgetContent =
   | string[]
@@ -309,7 +288,7 @@ export const renderWidgetContent = (
 
 /**
  * Records `ctx.ui.setStatus` / `ctx.ui.setWidget` in call order: TUI 基线逐条比对，
- * pi-web 契约用例看 seed 与完整列表的先后、行数与状态文本。
+ * 内容不可见宿主用例看完整列表的先后、行数与状态文本。
  */
 export const recordUiCalls = (ctx: TestCtx): UiCall[] => {
   const calls: UiCall[] = [];

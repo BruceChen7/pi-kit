@@ -26,7 +26,6 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 const { createAgentSession } = await import("@earendil-works/pi-coding-agent");
 const { registerSubagent } = await import("./index.js");
 const { FOREGROUND_DETACH_MS } = await import("./core.ts");
-const { PI_WEB_HOST_SYMBOL } = await import("../shared/ui-host.ts");
 const { PLAN_MODE_BADGE_CHANNEL, PLAN_MODE_STATUS_OWNER_CHANNEL } =
   await import("../shared/internal-events.ts");
 
@@ -421,14 +420,6 @@ describe("progress while a foreground child is silent", () => {
 });
 
 describe("widget shape per host", () => {
-  const withPiWebMarker = () => {
-    const global = globalThis as Record<PropertyKey, unknown>;
-    global[PI_WEB_HOST_SYMBOL] = { version: 1 };
-    return () => {
-      delete global[PI_WEB_HOST_SYMBOL];
-    };
-  };
-
   const admitThree = async () => {
     vi.mocked(createAgentSession).mockImplementation((async () => ({
       session: makeSession("never", { hang: true }),
@@ -445,22 +436,6 @@ describe("widget shape per host", () => {
     );
     return { ui, widget: widgets.at(-1)?.[1] as string[] | undefined };
   };
-
-  it("fits the widget into pi-web's 3-line auto-expand window", async () => {
-    const clearMarker = withPiWebMarker();
-    try {
-      const { ui, widget } = await admitThree();
-
-      expect(Array.isArray(widget)).toBe(true);
-      expect(widget?.length).toBeLessThanOrEqual(3);
-      expect(widget?.[0]).toContain("+1 more");
-      const status = ui.setStatus.mock.calls.at(-1)?.[1] as string;
-      expect(status).toBe("subagent 3 running, 0 queued");
-      expect(status.length).toBeLessThanOrEqual(40);
-    } finally {
-      clearMarker();
-    }
-  });
 
   it("lists every run when the host has no line limit", async () => {
     const { widget } = await admitThree();

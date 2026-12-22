@@ -48,7 +48,7 @@ type ReviewContext = {
     ): Promise<T>;
     notify(message: string, level: "info" | "warning" | "error"): void;
     setEditorText(text: string): void;
-    /** 宿主自带的编辑器对话框（pi-web 有真实现）；没有终端可让位的宿主靠它。 */
+    /** 宿主自带的编辑器对话框；没有终端可让位的宿主靠它。 */
     editor?(title: string, prefill?: string): Promise<string | undefined>;
   };
   sessionManager: {
@@ -554,8 +554,8 @@ export default function reviewFeedbackExtension(pi: ExtensionAPI) {
   };
 
   /**
-   * 没有终端可让位的宿主（pi-web）：改用宿主自带的编辑器对话框。
-   * 这里是“用宿主已有的等价交互”而不是静默跳过 —— 浏览器里根本没有
+   * 没有终端可让位的宿主：改用宿主自带的编辑器对话框。
+   * 这里是“用宿主已有的等价交互”而不是静默跳过 —— 非终端宿主里根本没有
    * 前台终端可以交给 $EDITOR，硬走原路径只会让反馈功能变成一句报错。
    */
   const editInHostEditor = async (

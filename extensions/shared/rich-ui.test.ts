@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it } from "vitest";
 import { customPanel, hasRichUi, themeFor, uiHostProfile } from "./rich-ui.js";
-import { PI_WEB_HOST_SYMBOL, resolveUiHostProfile } from "./ui-host.js";
+import { resolveUiHostProfile } from "./ui-host.js";
 
 const PLAIN_THEME = {
   fg: (_color: string, text: string) => text,
@@ -9,14 +9,7 @@ const PLAIN_THEME = {
   bold: (text: string) => text,
 } as unknown as Theme;
 
-const markPiWeb = (): void => {
-  (globalThis as Record<PropertyKey, unknown>)[PI_WEB_HOST_SYMBOL] = {
-    version: 1,
-  };
-};
-
 afterEach(() => {
-  delete (globalThis as Record<PropertyKey, unknown>)[PI_WEB_HOST_SYMBOL];
   process.env.PI_KIT_UI_HOST = undefined;
 });
 
@@ -25,10 +18,8 @@ describe("hasRichUi", () => {
     expect(hasRichUi({ hasUI: true, mode: "tui" })).toBe(true);
   });
 
-  it("answers yes for pi-web, which really renders custom panels", () => {
-    // 这曾经是 rpc ⇒ false 的一刀切：pi-web 同样报 mode:"rpc"，但它的 custom()
-    // 会画面板并回传 done() 的值，所以不能再一概拒绝。
-    markPiWeb();
+  it("answers yes for a host override that renders custom panels", () => {
+    process.env.PI_KIT_UI_HOST = "android";
     expect(hasRichUi({ hasUI: true, mode: "rpc" })).toBe(true);
   });
 
@@ -60,8 +51,8 @@ describe("uiHostProfile", () => {
   });
 
   it("lets PI_KIT_UI_HOST override the host", () => {
-    process.env.PI_KIT_UI_HOST = "pi-web";
-    expect(uiHostProfile({ hasUI: true, mode: "tui" }).kind).toBe("pi-web");
+    process.env.PI_KIT_UI_HOST = "android";
+    expect(uiHostProfile({ hasUI: true, mode: "tui" }).kind).toBe("android");
   });
 });
 
@@ -71,11 +62,11 @@ describe("themeFor", () => {
     expect(themeFor(profile, PLAIN_THEME)).toBe(PLAIN_THEME);
   });
 
-  it("paints ANSI when the host theme is colourless (pi-web)", () => {
-    const profile = resolveUiHostProfile({
-      mode: "rpc",
-      piWebMarker: { version: 1 },
-    });
+  it("paints ANSI when the host theme is colourless", () => {
+    const profile = {
+      ...resolveUiHostProfile({ mode: "tui" }),
+      themeColors: false,
+    };
     const theme = themeFor(profile, PLAIN_THEME);
     expect(theme).not.toBe(PLAIN_THEME);
     expect(theme.fg("accent", "hi")).toContain("\x1b[36m");
@@ -114,7 +105,7 @@ describe("customPanel", () => {
             {} as never,
             () => {},
           );
-          // pi-web 的 custom() 解析成 done() 的值。
+          // 宿主的 custom() 解析成 done() 的值。
           return "picked";
         },
       },
@@ -122,8 +113,8 @@ describe("customPanel", () => {
     return { ctx, seen };
   };
 
-  it("hands the panel a borderless, coloured host on pi-web", async () => {
-    markPiWeb();
+  it("hands the panel a borderless host on android", async () => {
+    process.env.PI_KIT_UI_HOST = "android";
     const { ctx, seen } = makeCtx("rpc");
     let host: unknown;
     const result = await customPanel(
@@ -138,11 +129,10 @@ describe("customPanel", () => {
     );
     expect(result).toBe("picked");
     expect(seen.options).toEqual({ overlay: true });
-    expect(seen.theme).not.toBe(PLAIN_THEME);
-    expect(seen.theme?.fg("accent", "x")).toContain("\x1b[36m");
+    expect(seen.theme).toBe(PLAIN_THEME);
     expect(host).toEqual({
       chrome: "borderless",
-      width: 92,
+      width: 48,
       rows: 40,
       wantsFocusMarker: false,
     });

@@ -84,7 +84,7 @@ export const isRichUiClientHost = (
   env: NodeJS.ProcessEnv = process.env,
 ): boolean => {
   const kind = parseUiHostOverride(env.PI_KIT_UI_HOST);
-  return kind === "android" || kind === "pi-web";
+  return kind === "android";
 };
 
 export type ReviewUrlTarget = "client" | "cli";
@@ -98,7 +98,7 @@ export const hostsReviewOffMachine = (
  *
  * `client` is the answer whenever the reviewer's screen is somewhere the agent's
  * process cannot reach: an explicit Herdr pane, a deployment that advertises a
- * remote URL, or a rich UI host (the pi app / pi-web / a phone) whose owner is
+ * remote URL, or a rich UI host (a phone) whose owner is
  * not this machine's terminal.
  *
  * Why the rich-host signal had to be added: without it the default path is

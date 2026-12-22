@@ -3,7 +3,7 @@ import { PlanModeState } from "./state.js";
 import { formatModeWidgetLines, formatPlanModeStatusLine } from "./ui.js";
 
 /**
- * `formatPlanModeStatusLine` 是 pi-web 常驻状态行的唯一来源（纯函数）。
+ * `formatPlanModeStatusLine` 是内容不可见宿主常驻状态行的唯一来源（纯函数）。
  * 这里钉住三条边界：普通 act 会话不发、plan 阶段发模式、执行阶段带当前步骤与计数。
  */
 describe("formatPlanModeStatusLine", () => {

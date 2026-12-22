@@ -196,8 +196,6 @@ describe("isRichUiClientHost", () => {
 
   it("is true for the hosts that draw their own surfaces", () => {
     expect(isRichUiClientHost(env({ PI_KIT_UI_HOST: "android" }))).toBe(true);
-    expect(isRichUiClientHost(env({ PI_KIT_UI_HOST: "pi-web" }))).toBe(true);
-    expect(isRichUiClientHost(env({ PI_KIT_UI_HOST: "  PIWEB  " }))).toBe(true);
   });
 
   it("is false for the terminal and for non-hosts", () => {
@@ -220,7 +218,6 @@ describe("deliverReviewToHost", () => {
 
   it("hands the URL to the client when a rich UI host owns the screen", () => {
     expect(call({ PI_KIT_UI_HOST: "android" })).toBe("client");
-    expect(call({ PI_KIT_UI_HOST: "pi-web" })).toBe("client");
   });
 
   it("hands the URL to the client for the two explicit opt-ins", () => {

@@ -802,8 +802,8 @@ function widgetLeft(
 /**
  * widget 行。没有任何活跃 run 时返回空数组，让宿主把 widget 撤掉。
  *
- * `maxRows` 是宿主能自动展开的行数上限（不含 header）：pi-web 只在 widget
- * 由空变非空那一刻展开 2..3 行的 widget，超过就永远只剩一个 chip。不传
+ * `maxRows` 是宿主能自动展开的行数上限（不含 header）：折叠 chip 的宿主只在 widget
+ * 由空变非空那一刻展开区间行数的 widget，超过就只剩一个 chip。不传
  * （TUI）就全列。右列贴到 `WIDGET_LINE_BUDGET`，所以多行时左列长短不影响对齐。
  */
 export function renderWidgetLines(

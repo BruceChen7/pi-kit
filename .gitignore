@@ -26,7 +26,6 @@ skills/*/reports/
 !/.pi/skills/
 /.pi/skills/*
 !/.pi/skills/verify-pi-kit/
-!/.pi/skills/verify-pi-web/
 .config/wt.toml
 .worktreeinclude
 .worktrees/

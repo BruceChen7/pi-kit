@@ -15,7 +15,6 @@ import type { Component, TUI } from "@earendil-works/pi-tui";
 import {
   type PanelChrome,
   type PanelWidth,
-  PI_WEB_HOST_SYMBOL,
   resolveUiHostProfile,
   type UiHostProfile,
 } from "./ui-host.ts";
@@ -31,7 +30,7 @@ export type PanelHost = {
   chrome: PanelChrome;
   /** 数值 = 宿主固定列数；dynamic = 由 `render(width)` 决定。 */
   width: PanelWidth;
-  /** 宿主反给组件的终端行数（pi-web 固定 40）；undefined = 读真实终端。 */
+  /** 宿主反给组件的终端行数（android 为 40）；undefined = 读真实终端。 */
   rows: number | undefined;
   /** 宿主会设置 `focused` / 消费光标标记；false 时别发标记。 */
   wantsFocusMarker: boolean;
@@ -75,23 +74,9 @@ const asPanelUi = (ctx: PanelContext): PanelUi => ctx.ui as PanelUi;
 
 const HOST_PROFILE_CACHE = new WeakMap<object, UiHostProfile>();
 
-/** pi-web 的同进程标记；读不到（老版本 / 别的宿主）就当没有。 */
-const readPiWebMarker = (): { version?: unknown } | undefined => {
-  try {
-    const marker = (globalThis as Record<PropertyKey, unknown>)[
-      PI_WEB_HOST_SYMBOL
-    ];
-    return marker && typeof marker === "object"
-      ? (marker as { version?: unknown })
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 /**
  * 宿主能力档案。按 `ctx` 对象记忆化：`ctx` 会随 reload / 会话替换重建，
- * 所以缓存不会跨会话残留（进程内的全局标记本身不会变）。
+ * 所以缓存不会跨会话残留。
  */
 export const uiHostProfile = (ctx: RichUiContext): UiHostProfile => {
   const key = ctx as object;
@@ -101,7 +86,6 @@ export const uiHostProfile = (ctx: RichUiContext): UiHostProfile => {
   const profile = resolveUiHostProfile({
     mode: ctx.mode,
     hasUI: ctx.hasUI,
-    piWebMarker: readPiWebMarker(),
     envOverride: process.env.PI_KIT_UI_HOST,
   });
   HOST_PROFILE_CACHE.set(key, profile);
@@ -113,8 +97,8 @@ export const hasRichUi = (ctx: RichUiContext): boolean =>
   uiHostProfile(ctx).customPanels;
 
 /**
- * 无色宿主（pi-web 传 PLAIN_TEXT_THEME）下换一套 16 色 ANSI 主题：面板输出由宿主
- * 按 ANSI 渲染（pi-web 用 `ansi_up`），用基本 16 色才能跟随宿主的明暗配色。
+ * 无色宿主（传 PLAIN_TEXT_THEME 的宿主）下换一套 16 色 ANSI 主题：面板输出由宿主
+ * 按 ANSI 渲染，用基本 16 色才能跟随宿主的明暗配色。
  */
 const ANSI_FG: Partial<Record<ThemeColor, string>> = {
   accent: "36",

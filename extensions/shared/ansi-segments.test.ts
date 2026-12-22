@@ -133,8 +133,8 @@ describe("parseAnsiLine", () => {
 });
 
 describe("parseAnsiLines", () => {
-  // pi-web 每行一个 <AnsiText>（各自 new AnsiUp()），状态不跨行；Android 要与它一致。
-  it("resets SGR state on every line, like pi-web does", () => {
+  // 每行独立解析，状态不跨行；Android 宿主也按同一口径适配。
+  it("resets SGR state on every line", () => {
     const [first, second] = parseAnsiLines(["\x1b[31mred", "plain"]);
     expect(first).toEqual([seg("red", fg(1))]);
     expect(second).toEqual([seg("plain")]);

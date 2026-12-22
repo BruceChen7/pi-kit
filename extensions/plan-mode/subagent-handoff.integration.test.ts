@@ -22,10 +22,7 @@ const { registerSubagent } = await import("../subagent/index.js");
 const {
   buildCtx,
   buildHarness,
-  buildPiWebCtx,
-  clearPiWebHost,
   lastModeWidgetCall,
-  markPiWebHost,
   planModeExtension,
   recordUiCalls,
 } = await import("./test-harness.js");
@@ -96,14 +93,14 @@ describe("plan-mode + subagent：同一个 widget，不再有第二个 footer", 
     expect(after).not.toContain("subagent");
   });
 
-  it("pi-web：接管发生在 run 进行中，状态行接走文本、footer 让位", async () => {
+  it("android：接管发生在 run 进行中，状态行接走文本、footer 让位", async () => {
     vi.mocked(createAgentSession).mockImplementation((async () => ({
       session: hangingSession(),
     })) as never);
-    markPiWebHost();
+    process.env.PI_KIT_UI_HOST = "android";
     try {
       const harness = buildHarness();
-      const ctx = buildPiWebCtx();
+      const ctx = buildCtx();
       const calls = recordUiCalls(ctx);
       planModeExtension(harness.api as unknown as ExtensionAPI);
       const runtime = registerSubagent(harness.api as unknown as ExtensionAPI);
@@ -172,7 +169,7 @@ describe("plan-mode + subagent：同一个 widget，不再有第二个 footer", 
         runtime.stopRun(run.runId);
       }
     } finally {
-      clearPiWebHost();
+      delete process.env.PI_KIT_UI_HOST;
     }
   });
 });

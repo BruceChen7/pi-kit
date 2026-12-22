@@ -2,27 +2,13 @@
  * ui-host — 宿主能力档案（Functional Core：value in / value out，无 IO）。
  *
  * 不能只判 `ctx.mode`：`mode === "rpc"` 只说明传输层不是 TUI。pi 自带 rpc-mode 的
- * `custom()` 不问宿主就 resolve `undefined`，pi-web 报同样的 `mode: "rpc"` 却真的
- * 实现了组件面板。
- *
- * 取值逐条核对过 pi-web@0.12.1：`ctx.ui` 见 `lib/rpc-manager.ts:1859-1985`，去框见
- * `lib/ansi.ts:58-88`，headless TUI 见 `lib/custom-ui-terminal.ts:1-27`。升级后要
- * 重新核对，不一致就改这里。
+ * `custom()` 不问宿主就 resolve `undefined`；需要组件面板的宿主由 `PI_KIT_UI_HOST`
+ * 显式指定自己的档案。
  */
 
-/** pi-web 官方文档化的同进程标记（版本化命名空间）。 */
-export const PI_WEB_HOST_SYMBOL = Symbol.for(
-  "@agegr/pi-web/session-liveness/v1",
-);
+export type UiHostKind = "tui" | "android" | "generic-rpc" | "headless";
 
-export type UiHostKind =
-  | "tui"
-  | "pi-web"
-  | "android"
-  | "generic-rpc"
-  | "headless";
-
-/** 面板外框策略：boxed = 自绘盒子（TUI）；borderless = 宿主自带外框（pi-web）。 */
+/** 面板外框策略：boxed = 自绘盒子（TUI）；borderless = 宿主自带外框（android/nsh）。 */
 export type PanelChrome = "boxed" | "borderless";
 
 /** 面板宽度：dynamic = 由 render(width) 决定；数字 = 宿主固定列数。 */
@@ -46,8 +32,8 @@ export type WidgetSurfaces = {
   /**
    * 宿主**自己**在 widget 挂载时展开的“短 widget”行数区间；null = 从不自动展开。
    *
-   * pi-web 只在数组由空变非空的那一刻判定一次，所以想让它默认展开的 widget 在
-   * 那一次挂载时就得是 2..3 行。
+   * 带折叠 chip 的宿主只在数组由空变非空的那一刻判定一次，所以想让它默认展开
+   * 的 widget 在那一次挂载时就得落在区间内。
    */
   autoExpandedLines: { min: number; max: number } | null;
 };
@@ -64,8 +50,7 @@ export type UiHostProfile = {
   dialogs: boolean;
   /**
    * notify 往哪里送：`terminal` = 自己往终端写 OSC 777；`host-ui` = 交给宿主的
-   * `ctx.ui.notify`，由它渲染（pi-web 的 NoticeShelf / nsh 客户端的 toast）；
-   * `none` = 没有能送达的落点。
+   * `ctx.ui.notify`，由它渲染（nsh 客户端的 toast）；`none` = 没有能送达的落点。
    *
    * 不能只看 `terminal`：原生 RPC 宿主的 stdout 是协议流，写 OSC 777 会污染帧。
    */
@@ -90,16 +75,14 @@ export type UiHostProfile = {
   terminalSuspend: boolean;
   /** 宿主反给组件的 `tui.terminal`；dynamic = 真实终端尺寸。 */
   terminal: { columns: number; rows: number } | "dynamic";
-  /** 宿主会做去框/去光标标记之类的行后处理（pi-web 会）。 */
+  /** 宿主会做去框/去光标标记之类的行后处理（android/nsh 会）。 */
   panelNormalizesFrame: boolean;
 };
 
 export type UiHostInput = {
   mode?: string | undefined;
   hasUI?: boolean | undefined;
-  /** `globalThis[PI_WEB_HOST_SYMBOL]`，Shell 读出来传进来。 */
-  piWebMarker?: { version?: unknown } | undefined;
-  /** `PI_KIT_UI_HOST`：tui | pi-web | rpc | headless。 */
+  /** `PI_KIT_UI_HOST`：tui | android | rpc | headless。 */
   envOverride?: string | undefined;
 };
 
@@ -131,39 +114,11 @@ const TUI_HOST: UiHostProfile = {
   panelNormalizesFrame: false,
 };
 
-const PI_WEB_HOST: UiHostProfile = {
-  kind: "pi-web",
-  customPanels: true,
-  widgets: {
-    lines: true,
-    factory: true,
-    // 没有文档化的条数上限：chip 点开后自渲染，不由数组长度截断。
-    lineLimit: null,
-    placements: "both",
-    contentVisibleWithoutInteraction: false,
-    autoExpandedLines: { min: 2, max: 3 },
-  },
-  dialogs: true,
-  notifications: "host-ui",
-  panelChrome: "borderless",
-  panelWidth: 92,
-  callsInvalidate: false,
-  setsFocused: false,
-  themeColors: false,
-  editorText: { read: false, write: true },
-  editorComponent: false,
-  autocomplete: false,
-  footerHeader: false,
-  terminalSuspend: false,
-  terminal: { columns: 92, rows: 40 },
-  panelNormalizesFrame: true,
-};
-
 /**
- * Android 宿主（nsh TSX 应用）：复用 pi-web 的传输与 DTO，自己画。
+ * Android 宿主（nsh TSX 应用）：由 `PI_KIT_UI_HOST=android` 显式指定。
  *
- * 与 pi-web 的差别只有观感层：手机没有固定 92 列的终端，按 390pt 视口、20pt 边距、
- * 12pt 等宽字换算成 48 列；面板由宿主自己套底部弹层，所以仍然 borderless + 去框。
+ * 观感层与终端不同：手机没有固定终端列数，按 390pt 视口、20pt 边距、12pt 等宽字
+ * 换算成 48 列；面板由宿主自己套底部弹层，所以仍然 borderless + 去框。
  *
  * 尚未接的能力按「没有」处理，不假装支持：
  * - `setEditorText/pasteToEditor`（编辑器草稿回写）第一版不接 ⇒ editorText.write = false
@@ -265,7 +220,6 @@ const HEADLESS_HOST: UiHostProfile = {
 
 const HOST_PROFILES: Record<UiHostKind, UiHostProfile> = {
   tui: TUI_HOST,
-  "pi-web": PI_WEB_HOST,
   android: ANDROID_HOST,
   "generic-rpc": GENERIC_RPC_HOST,
   headless: HEADLESS_HOST,
@@ -282,9 +236,6 @@ export const parseUiHostOverride = (
   switch (raw?.trim().toLowerCase()) {
     case "tui":
       return "tui";
-    case "pi-web":
-    case "piweb":
-      return "pi-web";
     case "android":
       return "android";
     case "rpc":
@@ -313,9 +264,7 @@ export const resolveUiHostProfile = (input: UiHostInput): UiHostProfile => {
   if (input.hasUI === false) return HEADLESS_HOST;
 
   const mode = input.mode;
-  if (mode === "rpc") {
-    return input.piWebMarker?.version === 1 ? PI_WEB_HOST : GENERIC_RPC_HOST;
-  }
+  if (mode === "rpc") return GENERIC_RPC_HOST;
   if (mode === "json" || mode === "print") return HEADLESS_HOST;
   return TUI_HOST;
 };

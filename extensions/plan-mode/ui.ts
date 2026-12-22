@@ -139,7 +139,7 @@ export const formatPlanModeStatus = (
 /**
  * `Plan Mode: {mode}` + 运行状态：两个消费方共用同一对事实，避免文案漂移。
  *
- * `dedupeRunStatus` 只给 pi-web 的常驻状态行用；TUI 的 mode widget 不去重，
+ * `dedupeRunStatus` 只给内容不可见宿主的常驻状态行用；TUI 的 mode widget 不去重，
  * 那里的 `Plan Mode: Act · Act · Alt+0 toggles` 被基线冻结。
  */
 const formatPlanModeHeadline = (
@@ -165,12 +165,12 @@ export const formatModeWidgetLines = (
 ];
 
 /**
- * pi-web 的常驻状态行（单行）。
+ * 内容不可见宿主的常驻状态行（单行）。
  *
- * pi-web 一直显示 `setStatus` 的文本，而 widget 要点开才看得到，所以这行同时讲
+ * 这类宿主一直显示 `setStatus` 的文本，而 widget 要点开才看得到，所以这行同时讲
  * 模式/阶段与当前 TODO 步骤，面板折叠或页面刷新后用户仍知道进行到哪一步。
  *
- * 返回 undefined 表示普通 act 直聊：调用方应清空 status，不要在 shelf 上留噪音。
+ * 返回 undefined 表示普通 act 直聊：调用方应清空 status，不要在宿主上留噪音。
  * badges 只在本来就有输出时追加，不靠一段 badge 造出一行状态。
  */
 export const formatPlanModeStatusLine = (

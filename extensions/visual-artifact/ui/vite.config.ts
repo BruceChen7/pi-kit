@@ -1,6 +1,6 @@
 // Vite config for visual-artifact UI.
-// Avoid defineConfig() due to duplicate Vite installations in the monorepo
-// (pi-kit root vs pi-webterm/ui) causing Plugin type incompatibility.
+// Avoid defineConfig() due to duplicate Vite installations across UI packages
+// causing Plugin type incompatibility.
 
 export default async (): Promise<Record<string, unknown>> => {
   // biome-ignore lint/suspicious/noExplicitAny: dynamic import skips ESM-only require trap

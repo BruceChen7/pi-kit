@@ -376,7 +376,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   };
 
   /**
-   * pi-web 只展开一次：widget 挂载时必须是 2..3 行，超过就只剩一个 chip。
+   * 折叠 chip 宿主只展开一次：widget 挂载时必须是区间行数，超过就只剩一个 chip。
    * 上限从宿主档案来，TUI 没有这条限制（返回 undefined = 全列）。
    */
   const widgetRowLimit = (ctx: ExtensionToolContext): number | undefined => {

@@ -9,15 +9,12 @@ import {
   ACT_MODE_TODO_TOOL,
   buildCtx,
   buildHarness,
-  buildPiWebCtx,
   type CustomEntry,
-  clearPiWebHost,
   completeApprovedDemoRun,
   demoPlanPath,
   lastModeWidgetCall,
   lastPersistedPlanModeSnapshot,
   lastTodoWidgetCall,
-  markPiWebHost,
   oneItemCompletedSummary,
   PLAN_MODE_CURRENT_MODE_WIDGET,
   PLAN_MODE_TODO_TOOL,
@@ -569,48 +566,23 @@ describe("plan-mode extension: todo state and widgets", () => {
 });
 
 /**
- * pi-web 适配的契约用例：TODO widget 首次出现时先发 2..3 行再补完整列表；
- * pi-web 下不发 mode widget、改发常驻状态行。
+ * 内容不可见宿主（android/nsh）的契约用例：不发 mode widget，模式信息走常驻状态行；
+ * TODO widget 照常发完整列表。
  */
-describe("plan-mode extension: pi-web widget contract", () => {
-  afterEach(clearPiWebHost);
+describe("plan-mode extension: android widget contract", () => {
+  afterEach(() => {
+    delete process.env.PI_KIT_UI_HOST;
+  });
 
-  const startPiWebSession = async () => {
-    markPiWebHost();
+  const startAndroidSession = async () => {
+    process.env.PI_KIT_UI_HOST = "android";
     const harness = buildHarness();
-    const ctx = buildPiWebCtx();
+    const ctx = buildCtx();
     const calls = recordUiCalls(ctx);
     planModeExtension(harness.api as unknown as ExtensionAPI);
     await harness.emit("session_start", {}, ctx);
     return { harness, ctx, calls };
   };
-
-  const todoWidgetSets = (calls: UiCall[]) =>
-    calls.filter(
-      (call): call is Extract<UiCall, { call: "setWidget" }> =>
-        call.call === "setWidget" &&
-        call.key === PLAN_MODE_TODOS_WIDGET &&
-        call.lines !== undefined,
-    );
-
-  /** pi-web 档案里的自动展开区间（用例不硬编码 2..3：档案是唯一契约来源）。 */
-  const autoExpandedRange = (): { min: number; max: number } => {
-    const range = profileForHostKind("pi-web").widgets.autoExpandedLines;
-    if (!range) {
-      throw new Error("pi-web 宿主档案缺少 widgets.autoExpandedLines");
-    }
-    return range;
-  };
-
-  /** 一次同步的 emissions 从它的 status 开始 —— 定位“本次”，而不是“最后两个调用”。 */
-  const lastSync = (calls: UiCall[]): UiCall[] => {
-    const start = calls.findLastIndex((call) => call.call === "setStatus");
-    return start === -1 ? calls : calls.slice(start);
-  };
-
-  /** 本次同步里 TODO widget 的帧高（行数）。具体数字由 Core 表负责，这里只看编排。 */
-  const todoFrameHeights = (calls: UiCall[]): number[] =>
-    todoWidgetSets(lastSync(calls)).map((call) => call.lines?.length ?? 0);
 
   const fourTodos = [
     { text: "实现状态机", status: "in_progress" },
@@ -619,8 +591,8 @@ describe("plan-mode extension: pi-web widget contract", () => {
     { text: "提交", status: "todo" },
   ];
 
-  it("pi-web 下不发 mode widget，模式信息走常驻状态行", async () => {
-    const { harness, ctx, calls } = await startPiWebSession();
+  it("android 下不发 mode widget，模式信息走常驻状态行", async () => {
+    const { harness, ctx, calls } = await startAndroidSession();
     await harness.runCommand("plan-mode", "plan", ctx);
 
     expect(
@@ -637,8 +609,8 @@ describe("plan-mode extension: pi-web widget contract", () => {
     });
   });
 
-  it("TODO 首次出现：先发落在宿主展开区间内的短帧，再发完整列表", async () => {
-    const { harness, ctx, calls } = await startPiWebSession();
+  it("TODO 出现时照常发完整列表，状态行同时讲当前步骤", async () => {
+    const { harness, ctx, calls } = await startAndroidSession();
     await harness.runCommand("plan-mode", "plan", ctx);
     await harness.runTool(
       PLAN_MODE_TODO_TOOL,
@@ -646,13 +618,16 @@ describe("plan-mode extension: pi-web widget contract", () => {
       ctx,
     );
 
-    const range = autoExpandedRange();
-    const [seedHeight, fullHeight] = todoFrameHeights(calls);
-    expect(seedHeight).toBeGreaterThanOrEqual(range.min);
-    expect(seedHeight).toBeLessThanOrEqual(range.max);
-    expect(fullHeight).toBeGreaterThan(seedHeight);
-
-    // 状态行同时在讲当前步骤（面板被折叠/刷新后的兜底）。
+    const sets = calls.filter(
+      (call): call is Extract<UiCall, { call: "setWidget" }> =>
+        call.call === "setWidget" &&
+        call.key === PLAN_MODE_TODOS_WIDGET &&
+        call.lines !== undefined,
+    );
+    expect(sets.length).toBeGreaterThan(0);
+    const lines = sets.at(-1)?.lines?.join("\n") ?? "";
+    expect(lines).toContain("实现状态机");
+    expect(lines).toContain("提交");
     expect(calls.filter((call) => call.call === "setStatus").at(-1)).toEqual({
       call: "setStatus",
       key: "plan-mode",
@@ -660,80 +635,8 @@ describe("plan-mode extension: pi-web widget contract", () => {
     });
   });
 
-  it("后续更新只发一次完整列表（不重复 seed）", async () => {
-    const { harness, ctx, calls } = await startPiWebSession();
-    await harness.runTool(
-      PLAN_MODE_TODO_TOOL,
-      { action: "set", items: fourTodos },
-      ctx,
-    );
-
-    const before = calls.length;
-    await harness.runTool(
-      PLAN_MODE_TODO_TOOL,
-      { action: "update", id: 1, status: "done" },
-      ctx,
-    );
-
-    const frames = todoFrameHeights(calls.slice(before));
-    expect(frames).toHaveLength(1);
-    // 不再是短帧：行数超过宿主的自动展开区间（= 完整列表）。
-    expect(frames[0]).toBeGreaterThan(autoExpandedRange().max);
-  });
-
-  it("清空后再次出现会重新 seed（面板再次默认展开）", async () => {
-    const { harness, ctx, calls } = await startPiWebSession();
-    await harness.runTool(
-      PLAN_MODE_TODO_TOOL,
-      { action: "set", items: fourTodos },
-      ctx,
-    );
-    await harness.runTool(PLAN_MODE_TODO_TOOL, { action: "clear" }, ctx);
-
-    const before = calls.length;
-    await harness.runTool(
-      PLAN_MODE_TODO_TOOL,
-      { action: "set", items: fourTodos },
-      ctx,
-    );
-
-    const frames = todoFrameHeights(calls.slice(before));
-    expect(frames).toHaveLength(2);
-    expect(frames[0]).toBeLessThanOrEqual(autoExpandedRange().max);
-    expect(frames[1]).toBeGreaterThan(frames[0]);
-  });
-
-  it("session_shutdown 清场后，下一次出现的 TODO 仍会 seed", async () => {
-    const { harness, ctx, calls } = await startPiWebSession();
-    await harness.runTool(
-      PLAN_MODE_TODO_TOOL,
-      { action: "set", items: fourTodos },
-      ctx,
-    );
-    expect(todoFrameHeights(calls)).toHaveLength(2);
-
-    const beforeShutdown = calls.length;
-    await harness.emit("session_shutdown", {}, ctx);
-    expect(calls.slice(beforeShutdown)).toEqual([
-      { call: "setStatus", key: "plan-mode", text: undefined },
-      { call: "setWidget", key: PLAN_MODE_CURRENT_MODE_WIDGET },
-      { call: "setWidget", key: PLAN_MODE_TODOS_WIDGET },
-    ]);
-
-    await harness.emit("session_start", {}, ctx);
-    await harness.runTool(
-      PLAN_MODE_TODO_TOOL,
-      { action: "set", items: fourTodos },
-      ctx,
-    );
-
-    const frames = todoFrameHeights(calls);
-    expect(frames).toHaveLength(2);
-    expect(frames[0]).toBeLessThanOrEqual(autoExpandedRange().max);
-  });
-
   it("普通 act 直聊不发常驻状态行", async () => {
-    const { calls } = await startPiWebSession();
+    const { calls } = await startAndroidSession();
 
     expect(calls.filter((call) => call.call === "setStatus")).toEqual([
       { call: "setStatus", key: "plan-mode", text: undefined },
@@ -746,7 +649,9 @@ describe("plan-mode extension: pi-web widget contract", () => {
  * 这里钉住三件事：badge 进 mode widget / 状态行、cwd 过滤、没有可见面时不接管。
  */
 describe("plan-mode extension: 外部状态 badge", () => {
-  afterEach(clearPiWebHost);
+  afterEach(() => {
+    delete process.env.PI_KIT_UI_HOST;
+  });
 
   const emitBadge = (
     harness: ReturnType<typeof buildHarness>,
@@ -820,10 +725,10 @@ describe("plan-mode extension: 外部状态 badge", () => {
     expect(modeWidgetText(ctx)).not.toContain("subagent");
   });
 
-  it("pi-web：有计划上下文时 badge 进状态行并接管", async () => {
-    markPiWebHost();
+  it("android：有计划上下文时 badge 进状态行并接管", async () => {
+    process.env.PI_KIT_UI_HOST = "android";
     const harness = buildHarness();
-    const ctx = buildPiWebCtx();
+    const ctx = buildCtx();
     const calls = recordUiCalls(ctx);
     planModeExtension(harness.api as unknown as ExtensionAPI);
     await harness.emit("session_start", {}, ctx);
@@ -841,10 +746,10 @@ describe("plan-mode extension: 外部状态 badge", () => {
     ]);
   });
 
-  it("pi-web 纯 act：badge 不造状态行，也不接管", async () => {
-    markPiWebHost();
+  it("android 纯 act：badge 不造状态行，也不接管", async () => {
+    process.env.PI_KIT_UI_HOST = "android";
     const harness = buildHarness();
-    const ctx = buildPiWebCtx();
+    const ctx = buildCtx();
     const calls = recordUiCalls(ctx);
     planModeExtension(harness.api as unknown as ExtensionAPI);
     await harness.emit("session_start", {}, ctx);

@@ -1,6 +1,6 @@
 # pstack 进口组
 
-来源：[`cursor/plugins`](https://github.com/cursor/plugins) 的 `harness/pstack`，当前 pin 为插件版本 `0.15.48`、commit [`b7b93c3`](https://github.com/cursor/plugins/commit/b7b93c36be9bcc36a74db438e0fd385d660bc559)。
+来源：[`cursor/plugins`](https://github.com/cursor/plugins) 的 `harness/pstack`，当前 pin 为插件版本 `0.15.51`、commit [`0e62c98`](https://github.com/cursor/plugins/commit/0e62c9820c8b4a4b755e5fd3d7942635298fdd4d)。
 
 逐条适配见下表。升级判据不是上游文件本身，是 [`prompts/sync-pstack-skills.md`](../../prompts/sync-pstack-skills.md) 的「内核清单」：内核必须在本仓有落点，harness 绑定不进口。
 
@@ -8,10 +8,11 @@
 
 | 目录 | 状态 |
 |---|---|
-| `principles/` | 24 条原则：`SKILL.md` 是索引，`references/<id>.md` 是上游叶子全文 |
+| `principles/` | `SKILL.md` 是中文索引，`references/<id>.md` 是上游叶子全文 |
 | `blast-radius/` | 删多模型 `arena`，forge 命令按 remote 选 `gh` / `glab` |
 | `correct/` | 规则表落到 `AGENTS.md`，forge 命令按 remote 选 |
 | `no-comments/` | 评审合成单文件两遍走（先出表再改），keep list 与抑制判断逐字保留，补 Go / shell 的抑制写法 |
+| `no-prose/` | 取上游核心 1/2/4 步：盘点分类、先强制再删、按预登记规则删并把反复失败编码成检查；盲评对照按本地 `arena` C 阶段纪律走，单文件或只剩短护栏直接停 |
 | `benchmark-checklist/` | 本地自加 `## A table you choose from`：选型表每行自带走数证据级（`runs=3` / `runs=1` / `未测`），选型句只能引跑过的行 |
 | `show-me-your-work/` | transcript 路径走 pi session，跨模型复核用 `subagent` + `.pi/agents/` 里 pin 了 `model` 的 profile（没有该 profile 就同模型再跑一遍并写明），日志默认中文；`scripts/log.sh` 与 TSV 模板一并搬入 |
 | `technical-writing/` | 去 adapter，PR/MR 措辞，开头写清与 `unslop`、`writing-for-agents` 的边界 |
@@ -33,11 +34,11 @@
 
 入口 `/poteto` 不在这里，是 [`prompts/poteto.md`](../../prompts/poteto.md)。
 
-`architect` 没有独立目录：它的设计候选探索已由 [`codebase-design/DESIGN-IT-TWICE.md`](../../skills/codebase-design/DESIGN-IT-TWICE.md) 覆盖，两份判断清单（8 条红旗 + 6 条「架构错了」的 tell）落在 [`codebase-design/DESIGN-RED-FLAGS.md`](../../skills/codebase-design/DESIGN-RED-FLAGS.md)。
+`architect` 没有独立目录：它的设计候选探索已由 [`codebase-design/DESIGN-IT-TWICE.md`](../../skills/codebase-design/DESIGN-IT-TWICE.md) 覆盖，两份判断清单（红旗 + 「架构错了」的 tell）落在 [`codebase-design/DESIGN-RED-FLAGS.md`](../../skills/codebase-design/DESIGN-RED-FLAGS.md)。
 
 ## 升级上游
 
-入口是 `/sync-pstack-skills`（[`prompts/sync-pstack-skills.md`](../../prompts/sync-pstack-skills.md)）：它读上游最新版、逐文件比对本地、分级、跑结构门禁。下面的三步作为手工兜底。
+入口是 `/sync-pstack-skills`（[`prompts/sync-pstack-skills.md`](../../prompts/sync-pstack-skills.md)）：它读上游最新版、逐文件比对本地、分级、跑结构门禁。下面的步骤作为手工兜底。
 
 上游没有直接可用的 git remote 订阅方式，且本组改过 frontmatter 与正文。升级按手工 diff：
 
@@ -45,11 +46,11 @@
 
    ```bash
    git clone --filter=blob:none --sparse https://github.com/cursor/plugins /tmp/cursor-plugins
-   git -C /tmp/cursor-plugins checkout b7b93c36be9bcc36a74db438e0fd385d660bc559
+   git -C /tmp/cursor-plugins checkout 0e62c9820c8b4a4b755e5fd3d7942635298fdd4d
    git -C /tmp/cursor-plugins sparse-checkout set harness/pstack/claude-code/skills
    ```
 
-2. 对比 `principles/references/` 的 24 个文件。
+2. 对比 `principles/references/` 的叶子全文。
 3. 只把叶子正文变化搬过来，保留本仓的链接改写（`../principle-x/SKILL.md` → `x.md`）。
 
 ## 删掉整组

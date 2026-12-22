@@ -1,6 +1,6 @@
 ---
 name: principles
-description: 24 条工程判断原则的索引，来自 pstack。Use when 用户点名某条原则（如 subtract-before-you-add），或 plan、design、review 的 Decisions 段需要一条有名字的判据来支撑选择时。
+description: 工程判断原则的索引，来自 pstack。Use when 用户点名某条原则（如 subtract-before-you-add），或 plan、design、review 的 Decisions 段需要一条有名字的判据来支撑选择时。
 ---
 
 # Principles

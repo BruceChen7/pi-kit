@@ -8,7 +8,7 @@ argument-hint: "<task>"
 
 本次任务：$@
 
-如果任务是空的，只回一句「这次要做什么？」，然后停。否则按下面九节执行。第一件事是用当前阶段的 todo 工具建清单（Act 阶段是 `act_mode_todo`，Plan 阶段是 `plan_mode_todo`）。清单开头固定放两项：`route: <id>`（id 由 §1 的 `route_task` 给出）和 `principles: <id>, <id>`（没有引用原则时写 `principles: none`）。`route` 在前，`principles` 紧跟其后；`route_task` 返回 `mode:` 行时，`mode:` 插在两者之间，`principles:` 顺延一位。这些固定项之后，按 §1 拿 route_task 的返回，先抄 steps，再写任务专属待办。
+如果任务是空的，只回一句「这次要做什么？」，然后停。否则按下面各节执行。第一件事是用当前阶段的 todo 工具建清单（Act 阶段是 `act_mode_todo`，Plan 阶段是 `plan_mode_todo`）。清单开头固定放两项：`route: <id>`（id 由 §1 的 `route_task` 给出）和 `principles: <id>, <id>`（没有引用原则时写 `principles: none`）。`route` 在前，`principles` 紧跟其后；`route_task` 返回 `mode:` 行时，`mode:` 插在两者之间，`principles:` 顺延一位。这些固定项之后，按 §1 拿 route_task 的返回，先抄 steps，再写任务专属待办。
 
 ## 0. 程序文件
 
@@ -51,6 +51,7 @@ playbook 索引在 `/skill:poteto-playbooks`，按上面第 0 节的查找顺序
 - 改 `.ts` / `.tsx`，或 review 里出现 `as`、`any`、`!`、可选字段堆砌 → `/skill:typescript-best-practices`：先用类型把坏状态挡住，再写实现。
 - 这件活看上去只是把现成结论再加工一遍 → `/skill:sharpen`：先问这个领域专业的人会怎么做，再重写任务。
 - 同一个纠正出现第二次 → `/skill:correct`，把错改成不可能再犯。
+- 清理 `AGENTS.md`、skills、prompts、docs 里 agent 读的文字，或有人堆规则 → `/skill:no-prose`：能机械强制的先改成检查，剩下的再删。
 - 问「这段为什么这么写 / 为什么选 Y / 这个数字哪来的」→ `/skill:why`：查动机，结论按置信分层，本机没有的来源照实说。
 - 问「这段怎么工作 / 该放哪一层 / 哪个包拥有它」→ `/skill:how`：先按复杂度分档，复杂子系统再 2 到 4 路并行探查。
 - 问「我上次在 X 做到哪了 / 追平一下 / 我最近在忙什么」→ `/skill:recall`：重建上下文，别只翻会话史。

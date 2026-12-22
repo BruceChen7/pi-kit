@@ -26,6 +26,13 @@ For a quick ballpark the user asked for, one run is enough. Still check question
 6. **Does it matter?** Next to any micro result, measure the end-to-end path a user waits on, with realistic data sizes and concurrency, and report the micro result as a share of the whole. A helper that takes 1% of a request can make the request at most 1% faster, however fast the helper gets.
 7. **Did it even happen?** Confirm the work ran inside the timed region: the request reached the server, the rows were written, the bytes were read, and the code used the result. Lazy code (generators nobody iterates, promises nobody awaits, results the JIT can discard) and timeouts produce numbers for work that never happened.
 
+## 对照与预注册
+
+- 先写死淘汰规则和晋升阈值再跑；没达标的选项不许事后找理由保留。
+- 留一个未改动的对照臂，同一任务和机器下测；可能误触发或膨胀无关工作时加负控任务。
+- 多部分改动用 ablation（只留最小子集或留一法），别让没用的部分搭便车。
+- 两两比较交替 A/B 顺序；赢家只是更大、更长或更啰嗦不算证据。
+
 ## Report
 
 - Lead with the verdict: faster, slower, no measurable difference, or inconclusive.

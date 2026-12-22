@@ -6,13 +6,13 @@
 
 | 路径 | 状态 |
 |---|---|
-| `playbooks/*.md` | 7 份 P0 步骤清单，中文改写，去掉了 harness 词与上游模型名 |
+| `playbooks/*.md` | P0 步骤清单，中文改写，去掉了 harness 词与上游模型名 |
 | `references/review-comment-triage.md` | 上游评审意见分诊文档的中文改写，改名去掉产品名，修 / 驳回 / 追问三段保留 |
 | `SKILL.md` | 执行侧的索引与用法，模型按需读 |
 
 ## 上游哪个文件进了哪里
 
-`scripts/poteto-kernel-map.json` 是唯一判定表，32 行逐文件写 `verdict`、`tier`、`landing`、`note`。去留看 `verdict`，理由看 `note`。矩阵由脚本现场生成，不要另写一份。
+`scripts/poteto-kernel-map.json` 是唯一判定表，逐行写 `verdict`、`tier`、`landing`、`note`。去留看 `verdict`，理由看 `note`。矩阵由脚本现场生成，不要另写一份。
 
 `verdict` 是三态：`已有替代`（指向本仓现有 skill）、`缺`（按 `tier` 分级进口）、`不搬`（harness 绑定或撞入口 §9）。`landingKind: "env"` 表示落点在仓库外，靠 `skills/skills.txt` 声明后安装，`--check` 不查盘。
 
@@ -33,4 +33,4 @@ npx tsc --noEmit
 2. 落文件，frontmatter 只留 `name`（与文件名相同）与 `description`。
 3. 去掉 harness 词，`principles:` 只引用 `skills/pstack/principles/references/` 里存在的 id。
 4. 在 `SKILL.md` 的表里加一行，在 `prompts/poteto.md` §1 里加 `playbook: <name>`。
-5. 跑上面四条命令。测试的期望集从 map 推导，不需要改测试。
+5. 跑上面的命令。测试的期望集从 map 推导，不需要改测试。

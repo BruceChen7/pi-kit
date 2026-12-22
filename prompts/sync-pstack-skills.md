@@ -12,7 +12,7 @@ argument-hint: "[all|<skill ...>] [--report]"
 
 进口图的是内核，不是文件名：哪条判断值得成为本仓自己的东西，看下一节的清单。
 
-默认中文。作用域是 22 个进口 skill：`principles`（索引 + 24 条叶子）、`blast-radius`、`correct`、`no-comments`、`benchmark-checklist`、`show-me-your-work`、`technical-writing`、`unslop`、`interrogate`、`swarm`、`arena`、`create-verification-skill`、`maintain-verification-skill`、`create-formal-verification-skill`、`maintain-formal-verification-skill`、`ketchup`、`typescript-best-practices`、`sharpen`、`why`、`how`、`recall`、`figure-it-out`。参数可以只点名其中几个；`--report` 只出报告，不改文件。
+默认中文。作用域是这些进口 skill：`principles`（索引 + `references/` 叶子）、`blast-radius`、`correct`、`no-comments`、`no-prose`、`benchmark-checklist`、`show-me-your-work`、`technical-writing`、`unslop`、`interrogate`、`swarm`、`arena`、`create-verification-skill`、`maintain-verification-skill`、`create-formal-verification-skill`、`maintain-formal-verification-skill`、`ketchup`、`typescript-best-practices`、`sharpen`、`why`、`how`、`recall`、`figure-it-out`。参数可以只点名其中几个；`--report` 只出报告，不改文件。
 
 ## 真相源
 
@@ -26,10 +26,11 @@ pstack 值钱的是一套判断，不是目录结构。左列是内核，右列�
 
 | 内核                                                     | 上游载体                                                     | 本地落点                                                            |
 | -------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------- |
-| 有名字的判据：先挑一条，再动手                           | `principles/` 24 条叶子                                      | 已 vendor：全文进口，`SKILL.md` 是中文化索引                        |
+| 有名字的判据：先挑一条，再动手                           | `principles/` 叶子                                      | 已 vendor：全文进口，`SKILL.md` 是中文化索引                        |
 | 证据优先于自述：留决策轨，不留感慨                       | `show-me-your-work/` 决策 TSV                                | 已本地化：transcript 走 pi session，日志默认中文                    |
 | 同一个错犯两遍就改结构：架构 → 类型 → lint → 测试 → 文档 | `correct/`                                                   | 已本地化：规则表落 `AGENTS.md`                                      |
 | 删在加之前：注释、死代码、一次性兼容层                   | `no-comments/`                                               | 已 vendor：评审合成两遍走，keep list 逐字保留                       |
+| 审计 agent 面向文字：能编码成检查的先编码，剩下的删     | `no-prose/`                                                  | 已本地化：核心 1/2/4 步，盲评对照按本地 arena C 阶段纪律走，单文件直接停 |
 | 改动前证影响面：证明那一个事实，不写说明文               | `blast-radius/`                                              | 已 vendor：forge 命令按 remote 选 `gh` / `glab`                     |
 | 独立对抗评审：一个 reviewer 一份，父会话裁               | `interrogate/`                                               | 已本地化：对抗者落 `/tmp/interrogate-<slug>/`，按 run 复现裁定      |
 | 并行分片覆盖：写作任务落不相交目录                       | `swarm/`                                                     | 已本地化：≤4 波次，去 cloud / worktree                              |
@@ -41,7 +42,7 @@ pstack 值钱的是一套判断，不是目录结构。左列是内核，右列�
 | 报进度给不在场的人：只列他必须决定的，每条带证据与风险   | `ketchup/`                                                   | 已本地化：对话里的图指 `/show-me`，通知与 subagent 结果不算用户消息 |
 | 类型挡在运行时之前：坏状态写不出来                       | `typescript-best-practices/`                                 | 已 vendor：去 `paths:`，接 `type-system-discipline` 原则            |
 | 做深不做大：先问专业做法与原始材料，再重写任务           | `sharpen/`                                                   | 已 vendor，正文未改                                                 |
-| 设计候选先过红旗：八条红旗是改形状或否掉的理由，架构错了就推倒 | `architect/`（无独立目录） | 已本地化：两份判断清单落 `skills/codebase-design/DESIGN-RED-FLAGS.md`，候选探索用已有的 `DESIGN-IT-TWICE.md` |
+| 设计候选先过红旗：红旗是改形状或否掉的理由，架构错了就推倒 | `architect/`（无独立目录） | 已本地化：两份判断清单落 `skills/codebase-design/DESIGN-RED-FLAGS.md`，候选探索用已有的 `DESIGN-IT-TWICE.md` |
 | 查动机要分层：五档置信、竞争假设、两种 gap 分开写 | `why/` | 已本地化：来源 playbook 换成本机工具，探源在派活之前 |
 | 讲清楚怎么工作：按复杂度分档，复杂子系统先探查再综合 | `how/` | 已本地化：探查者改 builtin `explore` |
 | 重建上下文：自己的会话史加共享记录 | `recall/` | 已本地化：transcript 走 pi session，共享记录复用 `why` 的调查者 |
@@ -95,16 +96,16 @@ for f in skills/pstack/principles/references/*.md; do
 done
 ```
 
-其余 18 个 `SKILL.md` 用整文件 diff 起手，再读两边全文：
+其余 `SKILL.md` 用整文件 diff 起手，再读两边全文：
 
 ```bash
-for s in blast-radius correct no-comments benchmark-checklist show-me-your-work technical-writing unslop interrogate swarm arena create-verification-skill maintain-verification-skill create-formal-verification-skill maintain-formal-verification-skill ketchup typescript-best-practices sharpen; do
+for s in blast-radius correct no-comments no-prose benchmark-checklist show-me-your-work technical-writing unslop interrogate swarm arena create-verification-skill maintain-verification-skill create-formal-verification-skill maintain-formal-verification-skill ketchup typescript-best-practices sharpen why how recall figure-it-out; do
   echo "== $s"
   diff -u "/tmp/pstack-upstream/harness/pstack/claude-code/skills/$s/SKILL.md" "skills/pstack/$s/SKILL.md"
 done
 ```
 
-带 `references/` 的五个（`why`、`how`、`interrogate`、`create-verification-skill`、`typescript-best-practices`）再 `diff -rq` 一遍，确认子文件没漏。（`show-me-your-work` 另有 `references/` 与 `scripts/`，一并 `diff -rq`。）
+带 `references/` 的本地目录（`why`、`how`、`create-verification-skill`、`typescript-best-practices`）和带 `references/` / `scripts/` 的 `show-me-your-work` 再 `diff -rq` 一遍，确认子文件没漏。
 
 整文件 diff 会带上已知适配，这是预期。只判断一件事：diff 里有没有**内核清单之外**的上游新规则。
 
@@ -148,10 +149,10 @@ done
 
 ## 7 验证
 
-两条都要跑，贴输出：
+把下面命令都跑了，贴输出：
 
 ```bash
-# 期望 0 行 DRIFT
+# 不应输出 DRIFT
 for f in skills/pstack/principles/references/*.md; do
   id=$(basename "$f" .md)
   diff -q <(python3 /tmp/pstack-normalize.py "/tmp/pstack-upstream/harness/pstack/claude-code/skills/principle-$id/SKILL.md") \
@@ -161,7 +162,7 @@ done
 npx vitest run scripts/pstack-skills.test.ts
 ```
 
-门禁必须全绿（当前 22 passed）。增删原则时，索引 bullet、`references/` 文件、测试里的 `24` 要一起改。
+门禁必须全绿。增删原则时，索引 bullet、`references/` 文件、测试里的原则数量要一起改。
 
 只有 skill 集合变了（新增、删除、改名）才需要重装：
 
@@ -174,7 +175,7 @@ ls -l ~/.agents/me-skills/<name> .pi/skills/<name>
 
 ## 8 收尾
 
-- 更新 `skills/pstack/README.md` 第 3 行的版本、commit、vendored 日期。
+- 更新 `skills/pstack/README.md` 顶部的版本、commit、vendored 日期。
 - 更新 `skills/skills.txt` 的 `v<version> @ <sha>` 注释。
 - commit：`chore(skills): sync pstack to <version> (<sha>)`。
 - 回一句：用 `/poteto` 的人会看到什么变化；没变就说没变。

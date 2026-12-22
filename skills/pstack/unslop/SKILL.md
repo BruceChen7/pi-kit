@@ -1,6 +1,6 @@
 ---
 name: unslop
-description: "删掉文字里的 AI 腔：33 条编号规则覆盖内容、用词、排版、填充、行话与平实表达。Use when the user says unslop / de-slop / 这段像 AI 写的 / 润色这段 / 收紧这段, or before publishing human-facing prose such as README, PR description, docs, commit message, or a reply. 中文写作另见「中文补充」一节。"
+description: "删掉文字里的 AI 腔：编号规则覆盖内容、用词、排版、填充、行话与平实表达。Use when the user says unslop / de-slop / 这段像 AI 写的 / 润色这段 / 收紧这段, or before publishing human-facing prose such as README, PR description, docs, commit message, or a reply. 中文写作另见「中文补充」一节。"
 disable-model-invocation: true
 ---
 

@@ -210,7 +210,7 @@
       "verdict": "已有替代",
       "tier": "n/a",
       "landing": "skills/pstack/principles/SKILL.md",
-      "note": "24 条原则已逐字进口，内联段不需要"
+      "note": "原则叶子已逐字进口，内联段不需要"
     },
     {
       "upstream": "SKILL.md:subagents",

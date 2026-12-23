@@ -26,6 +26,7 @@
       "./extensions/deepseek-search",
       "./extensions/review-feedback",
       "./extensions/scheduled-tasks",
+      "./extensions/memory",
       "./extensions/cache-graph",
       "./extensions/visual-artifact",
       "./extensions/librarian",

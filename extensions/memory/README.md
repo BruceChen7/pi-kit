@@ -22,10 +22,10 @@ Cross-session memory extension for pi: proposition-level graph memory with lexic
     curl -L --fail -o "$DEST/$f" "$BASE/$f"
   done
   ```
-- If the model files or the shared embed sidecar is unavailable, recall silently falls back to lexical + graph only.
-- The embedding model runs in the pi-clients shared sidecar: Zig daemon `server/embed/` (`embed`) + Rust worker (`embed-worker`, fastembed/onnxruntime CPU). It listens on a local Unix socket and keeps one model instance across all terminal/pi-clients processes on this machine. Build it with `make server-embed-build` from the pi-clients checkout; `PI_EMBED_SERVER_BIN` / `PI_EMBED_WORKER_BIN` override binary discovery (preferred order: `PI_EMBED_SERVER_BIN`, `~/.local/lib/pi-agent/server/current/bin/embed` after `make server-deploy`, then `~/work/pi-clients/server/embed/zig-out/bin/embed`; worker defaults to the sibling `embed-worker`).
-- Runtime info is kept under `PI_MEMORY_RUN_DIR` (`embed-server-<hash>.json` / `.sock`, mode 0600); first client spawns the daemon and later clients connect to the same server. Sidecar exits after the idle interval (`PI_MEMORY_EMBED_SERVER_IDLE_MINUTES`, default 30; `0` disables).
-- Query embeddings run with `PI_MEMORY_EMBED_TIMEOUT_MS` (default 200 ms); document embeddings are backfilled asynchronously after writes and at `session_start`.
+- The memory engine runs in the pi-clients shared sidecar: Zig daemon `server/embed/` (`embed`) + Go `memory-worker` (owns `memory.db`; schema/validation/base_hash/ranking/doctor), plus a lazy Rust `embed-worker` for `Xenova/multilingual-e5-small`. pi CLI and pi-clients worker are thin RPC clients over the same Unix socket; no other process opens `memory.db`. Build/deploy it from the pi-clients checkout (`make server-embed-build` / `make server-deploy`); `PI_EMBED_SERVER_BIN` / `PI_MEMORY_WORKER_BIN` override binary discovery.
+- Runtime info is kept under `PI_MEMORY_RUN_DIR` (`embed-server-<hash>.json` / `.sock`, mode 0600); first client spawns the daemon and later clients connect to the same server. Sidecar exits after the idle interval (`PI_MEMORY_EMBED_SERVER_IDLE_MINUTES`, default 30; `0` disables). If the daemon was restarted or idle-exited, the client re-discovers/re-spawns it on the next call.
+- Model files and the `embed-worker` binary are optional for memory CRUD/recall: when the lazy embed worker binary or model is unavailable, `/embed` returns 503, semantic signals are skipped, and recall falls back to lexical + graph; memory tools still work over RPC. Query embeddings use a 200 ms timeout inside the memory worker; document embeddings backfill asynchronously after writes and at `session_start`.
+- The sidecar is required for memory tools/commands now (`unavailable` errors surface as tool errors when it cannot start); install it via pi-clients `make server-deploy` or set `PI_EMBED_SERVER_BIN`.
 
 ## Tools
 
@@ -46,13 +46,13 @@ Cross-session memory extension for pi: proposition-level graph memory with lexic
 
 - `PI_MEMORY_DIR` — memory directory (default `~/.pi/agent/memory`)
 - `PI_MEMORY_MODEL_DIR` — embedding model root (default `<memory dir>/models`)
-- `PI_MEMORY_EMBED_TIMEOUT_MS` — query embedding timeout (default 200)
 - `PI_MEMORY_RUN_DIR` — sidecar runtime directory (default `<memory dir>/run`)
 - `PI_MEMORY_EMBED_SERVER_START_TIMEOUT_MS` — sidecar startup wait (default 20000)
 - `PI_MEMORY_EMBED_SERVER_IDLE_MINUTES` — sidecar idle shutdown minutes (default 30; `0` disables)
 - `PI_MEMORY_DISABLED=1` — disable the extension
 - `PI_EMBED_SERVER_BIN` — Zig embed daemon binary override
 - `PI_EMBED_WORKER_BIN` — Rust embed worker binary override
+- `PI_MEMORY_WORKER_BIN` — Go memory worker binary override (defaults to sibling of `embed`)
 - `PI_MEMORY_CHECKUP_HOURS` — automatic checkup interval in hours (default 24; `0`/`off` disables)
 - `PI_MEMORY_AUTO_ARBITRATE=0` — disable automatic arbitration of clearly dominated conflict candidates
 - `PI_MEMORY_PROVISIONAL_AGED_DAYS` — provisional claim age warning threshold in days (default 7)

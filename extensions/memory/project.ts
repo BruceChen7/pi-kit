@@ -1,7 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { type GitRunner, runGit } from "../shared/git.ts";
-import { parseMainWorktree } from "./core.ts";
+
+function parseMainWorktree(porcelain: string): string | null {
+  for (const line of porcelain.split(/\r?\n/)) {
+    if (!line.startsWith("worktree ")) continue;
+    const value = line.slice("worktree ".length).trim();
+    return value.length > 0 ? value : null;
+  }
+  return null;
+}
 
 function canonicalProjectPath(target: string): string {
   try {

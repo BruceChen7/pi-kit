@@ -1,10 +1,7 @@
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { TextEmbedder } from "./embedder.ts";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createMemoryExtension, type MemoryExtensionDeps } from "./index.ts";
+import type { MemoryRpc } from "./rpc.ts";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
@@ -18,7 +15,7 @@ type RegisteredTool = {
     ctx: unknown,
   ) => Promise<{
     content: Array<{ type: string; text?: string }>;
-    details: unknown;
+    details: Record<string, unknown>;
   }>;
 };
 
@@ -32,39 +29,38 @@ type SentMessage = {
   options: unknown;
 };
 
-type Harness = {
-  handlers: Map<string, Handler[]>;
-  tools: Map<string, RegisteredTool>;
-  commands: Map<string, Command>;
-  sentMessages: SentMessage[];
-  emit: (
-    name: string,
-    event: unknown,
-    sessionId?: string,
-    cwd?: string,
-  ) => Promise<unknown[]>;
-  callTool: (
-    name: string,
-    params: unknown,
-  ) => Promise<{
-    text: string;
-    details: Record<string, unknown>;
-  }>;
-  shutdown: () => Promise<void>;
-};
+type RpcCall = { method: string; params: Record<string, unknown> };
 
-function makeCtx(sessionId: string, cwd: string) {
+function makeCtx(sessionId: string, cwd: string, notices: string[] = []) {
   return {
     cwd,
     sessionManager: { getSessionId: () => sessionId },
-    ui: { notify: () => {} },
+    ui: {
+      notify: (text: string) => {
+        notices.push(text);
+      },
+    },
   };
 }
 
-function createHarness(
-  defaultCwd: string,
-  deps?: MemoryExtensionDeps,
-): Harness {
+function fakeRpc(
+  table: Record<string, (params: Record<string, unknown>) => unknown>,
+  calls: RpcCall[],
+): MemoryRpc {
+  return {
+    async call<T = unknown>(
+      method: string,
+      params: Record<string, unknown> = {},
+    ): Promise<T> {
+      calls.push({ method, params });
+      const handler = table[method];
+      if (!handler) throw new Error(`unexpected rpc ${method}`);
+      return (await handler(params)) as T;
+    },
+  };
+}
+
+function createHarness(rpc: MemoryRpc) {
   const handlers = new Map<string, Handler[]>();
   const tools = new Map<string, RegisteredTool>();
   const commands = new Map<string, Command>();
@@ -86,22 +82,18 @@ function createHarness(
       sentMessages.push({ message, options });
     },
   };
-  createMemoryExtension(pi as unknown as ExtensionAPI, deps);
-
-  const emit = async (
-    name: string,
-    event: unknown,
-    sessionId = "session-a",
-    cwd = defaultCwd,
-  ): Promise<unknown[]> => {
-    const list = handlers.get(name) ?? [];
+  createMemoryExtension(pi as unknown as ExtensionAPI, {
+    rpc,
+  } satisfies MemoryExtensionDeps);
+  const emit = async (name: string, event: unknown, notices: string[] = []) => {
     const results: unknown[] = [];
-    for (const handler of list) {
-      results.push(await handler(event, makeCtx(sessionId, cwd)));
+    for (const handler of handlers.get(name) ?? []) {
+      results.push(
+        await handler(event, makeCtx("session-a", "/work/proj", notices)),
+      );
     }
     return results;
   };
-
   const callTool = async (name: string, params: unknown) => {
     const tool = tools.get(name);
     if (!tool) throw new Error(`tool ${name} not registered`);
@@ -110,30 +102,14 @@ function createHarness(
       params,
       undefined,
       undefined,
-      makeCtx("session-a", defaultCwd),
+      makeCtx("session-a", "/work/proj"),
     );
-    const text = result.content
-      .map((part) => (typeof part.text === "string" ? part.text : ""))
-      .join("\n");
-    return { text, details: result.details as Record<string, unknown> };
+    return {
+      text: result.content.map((part) => part.text ?? "").join("\n"),
+      details: result.details,
+    };
   };
-
-  const shutdown = async () => {
-    await emit("session_shutdown", {
-      type: "session_shutdown",
-      reason: "quit",
-    });
-  };
-
-  return {
-    handlers,
-    tools,
-    commands,
-    sentMessages,
-    emit,
-    callTool,
-    shutdown,
-  };
+  return { handlers, tools, commands, sentMessages, emit, callTool };
 }
 
 function beforeAgentStartEvent(prompt: string) {
@@ -147,57 +123,19 @@ function beforeAgentStartEvent(prompt: string) {
   };
 }
 
-let dir: string;
-let harnesses: Harness[] = [];
-const previousDir = process.env.PI_MEMORY_DIR;
-const previousDisabled = process.env.PI_MEMORY_DISABLED;
-const previousCheckupHours = process.env.PI_MEMORY_CHECKUP_HOURS;
-const previousAutoArbitrate = process.env.PI_MEMORY_AUTO_ARBITRATE;
-const previousModelDir = process.env.PI_MEMORY_MODEL_DIR;
-const previousEmbedTimeout = process.env.PI_MEMORY_EMBED_TIMEOUT_MS;
-
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-memory-index-"));
-  process.env.PI_MEMORY_DIR = dir;
   delete process.env.PI_MEMORY_DISABLED;
   delete process.env.PI_MEMORY_CHECKUP_HOURS;
   delete process.env.PI_MEMORY_AUTO_ARBITRATE;
-  delete process.env.PI_MEMORY_MODEL_DIR;
-  delete process.env.PI_MEMORY_EMBED_TIMEOUT_MS;
-  harnesses = [];
+  delete process.env.PI_MEMORY_PROVISIONAL_AGED_DAYS;
+  delete process.env.PI_MEMORY_PROVISIONAL_ARCHIVE_DAYS;
+  delete process.env.PI_MEMORY_PROVISIONAL_AUTO_ARCHIVE;
 });
-
-afterEach(async () => {
-  for (const harness of harnesses) {
-    await harness.shutdown();
-  }
-  if (previousDir === undefined) delete process.env.PI_MEMORY_DIR;
-  else process.env.PI_MEMORY_DIR = previousDir;
-  if (previousDisabled === undefined) delete process.env.PI_MEMORY_DISABLED;
-  else process.env.PI_MEMORY_DISABLED = previousDisabled;
-  if (previousCheckupHours === undefined)
-    delete process.env.PI_MEMORY_CHECKUP_HOURS;
-  else process.env.PI_MEMORY_CHECKUP_HOURS = previousCheckupHours;
-  if (previousAutoArbitrate === undefined)
-    delete process.env.PI_MEMORY_AUTO_ARBITRATE;
-  else process.env.PI_MEMORY_AUTO_ARBITRATE = previousAutoArbitrate;
-  if (previousModelDir === undefined) delete process.env.PI_MEMORY_MODEL_DIR;
-  else process.env.PI_MEMORY_MODEL_DIR = previousModelDir;
-  if (previousEmbedTimeout === undefined)
-    delete process.env.PI_MEMORY_EMBED_TIMEOUT_MS;
-  else process.env.PI_MEMORY_EMBED_TIMEOUT_MS = previousEmbedTimeout;
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-function harness(deps?: MemoryExtensionDeps): Harness {
-  const created = createHarness(dir, deps);
-  harnesses.push(created);
-  return created;
-}
 
 describe("extension registration", () => {
   it("registers the memory tools and the /memory command", () => {
-    const h = harness();
+    const calls: RpcCall[] = [];
+    const h = createHarness(fakeRpc({}, calls));
     expect([...h.tools.keys()].sort()).toEqual([
       "memory_arbitrate",
       "memory_doctor",
@@ -213,683 +151,625 @@ describe("extension registration", () => {
 
   it("registers nothing when PI_MEMORY_DISABLED is set", () => {
     process.env.PI_MEMORY_DISABLED = "1";
-    const h = harness();
+    const h = createHarness(fakeRpc({}, []));
     expect(h.tools.size).toBe(0);
     expect(h.handlers.size).toBe(0);
   });
 });
 
-describe("tools and cross-session recall", () => {
-  it("persists through tools and recalls the claim in a new session", async () => {
-    const first = harness();
-    await first.emit("session_start", { type: "session_start" });
+describe("tools over memory RPC", () => {
+  it("forwards queries/updates with retrieved ids and tracked hits", async () => {
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.query": () => ({
+          ok: true,
+          text: "## memory_query",
+          data: {
+            tool: "memory_query",
+            resultCount: 1,
+            hits: [{ id: 7, claim: "规则", score: 1, confidence: 0.9 }],
+          },
+        }),
+        "ext.upsert": () => ({
+          ok: true,
+          text: "Created memory #8",
+          data: {
+            tool: "memory_upsert",
+            ok: true,
+            action: "created",
+            id: 8,
+            claim: "新规则",
+            base_hash: "b8",
+            provisional: 0,
+            notes: [],
+          },
+        }),
+        "ext.section": (params) => ({
+          ok: true,
+          text: `## memory_section #${params.id}`,
+          data: { tool: "memory_section", id: params.id, claim: "新规则" },
+        }),
+        "ext.touch": () => ({
+          ok: true,
+          text: "Touched memory #8",
+          data: { tool: "memory_touch", id: 8 },
+        }),
+        "ext.hot": () => ({
+          ok: true,
+          text: "## memory_hot",
+          data: { tool: "memory_hot", nodes: [{ id: 8 }] },
+        }),
+        "ext.doctor": () => ({
+          ok: true,
+          text: "## memory_doctor",
+          data: { tool: "memory_doctor", totals: { orphans: 0 } },
+        }),
+        "ext.arbitrate": () => ({
+          ok: true,
+          text: "Arbitrated",
+          data: { tool: "memory_arbitrate" },
+        }),
+        "ext.timeline": () => ({
+          ok: true,
+          text: "## memory_timeline",
+          data: { tool: "memory_timeline" },
+        }),
+        "ext.embedPending": () => ({ count: 0 }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
+    const query = await h.callTool("memory_query", { query: "规则", limit: 3 });
+    expect(query.text).toBe("## memory_query");
+    expect(query.details.resultCount).toBe(1);
+    expect(calls[0]).toEqual({
+      method: "ext.query",
+      params: { query: "规则", limit: 3, status: undefined, semantic: true },
+    });
 
-    const created = await first.callTool("memory_upsert", {
-      claim: "The memory store lives at ~/.pi/agent/memory/memory.db.",
-      keywords: "memory sqlite storage",
+    const upsert = await h.callTool("memory_upsert", {
+      claim: "新规则",
+      keywords: ["rule"],
       links: "none",
-      body: "SQLite with WAL enabled.",
-      anchors: "extensions/memory/store.ts:1",
     });
-    expect(created.text).toContain("Created memory #1");
-    expect(created.details.ok).toBe(true);
-
-    const queried = await first.callTool("memory_query", {
-      query: "where is the sqlite memory store?",
+    expect(upsert.text).toBe("Created memory #8");
+    const upsertCall = calls.find((call) => call.method === "ext.upsert");
+    expect(upsertCall?.params).toMatchObject({
+      claim: "新规则",
+      keywords: ["rule"],
+      links: "none",
+      retrieved_ids: [7],
     });
-    expect(queried.text).toContain("#1");
-    expect(queried.text).not.toContain("SQLite with WAL enabled.");
-
-    const section = await first.callTool("memory_section", { id: 1 });
-    expect(section.text).toContain("SQLite with WAL enabled.");
-    expect(section.details.base_hash).toMatch(/^[0-9a-f]{16}$/);
-
-    const touched = await first.callTool("memory_touch", { id: 1 });
-    expect(touched.text).toContain("use_count: 1");
-
-    const hot = await first.callTool("memory_hot", {});
-    expect(hot.text).toContain("memory.db");
-    await first.shutdown();
-
-    const second = harness();
-    await second.emit("session_start", { type: "session_start" }, "session-b");
-    const event = beforeAgentStartEvent(
-      "where does the sqlite memory store live?",
-    );
-    const [result] = await second.emit(
-      "before_agent_start",
-      event,
-      "session-b",
-    );
-    const message = (
-      result as { message?: { customType: string; content: string } }
-    )?.message;
-    expect(message?.customType).toBe("memory-context");
-    expect(message?.content).toContain("<memory-recall>");
-    expect(message?.content).toContain("#1 The memory store lives at");
-    expect(event.systemPromptOptions.sections.memory).toContain("memory_query");
-
-    const repeatEvent = beforeAgentStartEvent(
-      "where does the sqlite memory store live?",
-    );
-    const [repeat] = await second.emit(
-      "before_agent_start",
-      repeatEvent,
-      "session-b",
-    );
-    expect(repeat).toBeUndefined();
-
-    const [again] = await second.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("where does the sqlite memory store live?"),
-      "session-b",
-    );
-    const againMessage = (
-      again as { message?: { content: string } } | undefined
-    )?.message;
-    expect(againMessage?.content).toContain("#1 The memory store lives at");
+    await h.callTool("memory_section", { id: 8 });
+    await h.callTool("memory_touch", { id: 8 });
+    await h.callTool("memory_hot", { limit: 5 });
+    await h.callTool("memory_doctor", { stale_days: 30 });
+    await h.callTool("memory_arbitrate", { winner_id: 8, loser_id: 7 });
+    await h.callTool("memory_timeline", { id: 8, limit: 10 });
+    expect(calls.map((call) => call.method)).toEqual([
+      "ext.query",
+      "ext.upsert",
+      "ext.embedPending",
+      "ext.section",
+      "ext.touch",
+      "ext.hot",
+      "ext.doctor",
+      "ext.arbitrate",
+      "ext.timeline",
+    ]);
+    expect(calls[6]?.params).toMatchObject({
+      stale_days: 30,
+      provisional_aged_days: 7,
+      provisional_archive_days: 30,
+    });
   });
 
-  it("keeps pinned claims out of the system prompt and serves them via memory_hot", async () => {
-    const first = harness();
-    await first.emit("session_start", { type: "session_start" });
-    await first.callTool("memory_upsert", {
-      claim: "Never force-push to main.",
-      keywords: "git push main",
-      links: "none",
-      pinned: true,
-      pin_reason: "team rule",
+  it("reports RPC failures as structured tool errors", async () => {
+    const h = createHarness({
+      async call() {
+        throw new Error("sidecar down");
+      },
     });
-    await first.shutdown();
-
-    const second = harness();
-    await second.emit("session_start", { type: "session_start" }, "session-b");
-    const event = beforeAgentStartEvent("hello");
-    await second.emit("before_agent_start", event, "session-b");
-    const section = event.systemPromptOptions.sections.memory;
-    expect(section).toContain("memory_hot");
-    expect(section).not.toContain("Never force-push to main.");
-
-    const hot = await second.callTool("memory_hot", {});
-    expect(hot.text).toContain("Never force-push to main.");
-    expect(hot.text).toContain("pinned");
+    const result = await h.callTool("memory_query", { query: "x" });
+    expect(result.text).toContain("sidecar down");
+    expect(result.details.ok).toBe(false);
   });
 });
 
-describe("compaction handoff", () => {
-  it("writes a handoff before compaction and re-injects it on the next turn", async () => {
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
-    const compactionEvent = {
-      type: "session_before_compact",
-      preparation: {
-        messagesToSummarize: [
-          { role: "user", content: "Finish the P0 memory extension." },
-          { role: "assistant", content: "SQLite store and tools are wired." },
-        ],
-        turnPrefixMessages: [],
+describe("governance reminders", () => {
+  it("tracks failed upserts and provisional claims for agent_before_settle", async () => {
+    let upserts = 0;
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.upsert": () => {
+          upserts += 1;
+          if (upserts === 1) {
+            return {
+              ok: false,
+              text: "⚠️ stale base_hash",
+              data: {
+                tool: "memory_upsert",
+                ok: false,
+                error: "stale base_hash",
+              },
+            };
+          }
+          return {
+            ok: true,
+            text: "Created memory #9",
+            data: {
+              tool: "memory_upsert",
+              ok: true,
+              action: "created",
+              id: 9,
+              claim: "临时结论",
+              base_hash: "b9",
+              provisional: 2,
+              notes: [],
+            },
+          };
+        },
+        "ext.embedPending": () => ({ count: 0 }),
+        "ext.recallForPrompt": () => ({ hits: [] }),
+        "ext.maybeCheckup": () => ({ ran: false, pending_embeddings: false }),
+        "ext.latestHandoff": () => ({ handoff: null }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
+    await h.callTool("memory_upsert", {
+      claim: "失败命题",
+      keywords: ["x"],
+      links: "none",
+    });
+    const settled1 = (await h.emit("agent_before_settle", {
+      type: "agent_before_settle",
+    })) as Array<{
+      entries?: Array<{ content: string }>;
+    }>;
+    const content1 = settled1[0]?.entries?.[0]?.content ?? "";
+    expect(content1).toContain("失败命题");
+    expect(content1).toContain("stale base_hash");
+    const second = await h.emit("agent_before_settle", {
+      type: "agent_before_settle",
+    });
+    expect(second[0]).toBeUndefined();
+
+    await h.emit("before_agent_start", beforeAgentStartEvent("继续"));
+    await h.callTool("memory_upsert", {
+      claim: "临时结论",
+      keywords: ["y"],
+      links: "none",
+    });
+    const settled2 = (await h.emit("agent_before_settle", {
+      type: "agent_before_settle",
+    })) as Array<{
+      entries?: Array<{ content: string }>;
+    }>;
+    expect(settled2[0]?.entries?.[0]?.content ?? "").toContain("#9 临时结论");
+  });
+
+  it("records RPC-level upsert failures for agent_before_settle", async () => {
+    const calls: RpcCall[] = [];
+    const h = createHarness({
+      async call<T = unknown>(
+        method: string,
+        params: Record<string, unknown> = {},
+      ): Promise<T> {
+        calls.push({ method, params });
+        if (method === "ext.upsert") throw new Error("sidecar down");
+        return (await undefined) as T;
+      },
+    });
+    const result = await h.callTool("memory_upsert", {
+      claim: "RPC 失败命题",
+      keywords: ["x"],
+      links: "none",
+    });
+    expect(result.details).toMatchObject({
+      tool: "memory_upsert",
+      ok: false,
+      error: "sidecar down",
+    });
+    const settled = (await h.emit("agent_before_settle", {
+      type: "agent_before_settle",
+    })) as Array<{ entries?: Array<{ content: string }> }>;
+    expect(settled[0]?.entries?.[0]?.content ?? "").toContain("RPC 失败命题");
+  });
+});
+
+describe("session hooks", () => {
+  it("injects section, handoff, recall and checkup, and excludes just-recalled ids", async () => {
+    process.env.PI_MEMORY_CHECKUP_HOURS = "24";
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.latestHandoff": () => ({
+          handoff: { summary: "# Handoff\n- 上次结论" },
+        }),
+        "ext.recallForPrompt": () => ({
+          hits: [
+            {
+              id: 3,
+              claim: "跨会话规则",
+              anchors: "skills/a.md",
+              score: 0.9,
+              confidence: 0.8,
+            },
+          ],
+        }),
+        "ext.maybeCheckup": () => ({
+          ran: true,
+          pending_embeddings: false,
+          has_issues: true,
+          text: "Remaining issues: 1 orphan",
+        }),
+        "ext.embedPending": () => ({ count: 0 }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
+    await h.emit("session_start", { type: "session_start", reason: "startup" });
+    const event = beforeAgentStartEvent("这个规则是什么？");
+    const results = (await h.emit("before_agent_start", event)) as Array<{
+      message?: { content: string };
+    }>;
+    expect(event.systemPromptOptions.sections.memory).toContain(
+      "Persistent memory is shared across sessions",
+    );
+    const content = results[0]?.message?.content ?? "";
+    expect(content).toContain("<memory-handoff>");
+    expect(content).toContain("跨会话规则");
+    expect(content).toContain("<memory-checkup>");
+    expect(
+      calls.find((call) => call.method === "ext.recallForPrompt")?.params,
+    ).toMatchObject({
+      prompt: "这个规则是什么？",
+      limit: 5,
+      semantic: true,
+      log: true,
+    });
+
+    await h.emit("before_agent_start", beforeAgentStartEvent("第二个问题"));
+    const secondRecall = calls.filter(
+      (call) => call.method === "ext.recallForPrompt",
+    )[1];
+    expect(secondRecall?.params.exclude_ids).toEqual([3]);
+    const maybeCheckup = calls.find(
+      (call) => call.method === "ext.maybeCheckup",
+    );
+    expect(maybeCheckup?.params).toMatchObject({
+      checkup_hours: 24,
+      auto_arbitrate: true,
+      auto_archive_provisional: true,
+      provisional_aged_days: 7,
+      provisional_archive_days: 30,
+    });
+  });
+
+  it("blocks or notifies on tool_call decisions", async () => {
+    const calls: RpcCall[] = [];
+    let decision: unknown = {
+      action: "block",
+      reason: "red line",
+      redlineId: 1,
+    };
+    const rpc: MemoryRpc = {
+      async call<T = unknown>(
+        method: string,
+        params: Record<string, unknown> = {},
+      ): Promise<T> {
+        calls.push({ method, params });
+        return { decision } as T;
       },
     };
-    const [compactResult] = await h.emit(
-      "session_before_compact",
-      compactionEvent,
-    );
-    expect(compactResult).toBeUndefined();
-    await h.emit("session_compact", {
-      type: "session_compact",
-      reason: "manual",
+    const h = createHarness(rpc);
+    const blocked = (await h.emit("tool_call", {
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "rm -rf x" },
+    })) as Array<{ block?: boolean; reason?: string }>;
+    expect(blocked[0]).toEqual({ block: true, reason: "red line" });
+
+    decision = { action: "notify", reason: "corrected twice", redlineId: 2 };
+    const notified = (await h.emit("tool_call", {
+      type: "tool_call",
+      toolName: "bash",
+      input: { command: "ls" },
+    })) as Array<unknown>;
+    expect(notified[0]).toBeUndefined();
+    expect(h.sentMessages[0]?.message).toEqual({
+      customType: "memory-correction",
+      content: "corrected twice",
+      display: false,
     });
-
-    const event = beforeAgentStartEvent("zebra");
-    const [result] = await h.emit("before_agent_start", event);
-    const message = (result as { message?: { content: string } })?.message;
-    expect(message?.content).toContain("<memory-handoff>");
-    expect(message?.content).toContain("Finish the P0 memory extension.");
-    expect(message?.content).toContain("SQLite store and tools are wired.");
-
-    const [next] = await h.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-    );
-    expect(next).toBeUndefined();
+    expect(calls[0]).toEqual({
+      method: "ext.evaluateToolCall",
+      params: { tool_name: "bash", input: { command: "rm -rf x" } },
+    });
   });
 
-  it("injects the latest handoff when a new session starts", async () => {
-    const first = harness();
-    await first.emit("session_start", { type: "session_start" });
-    await first.emit("session_before_compact", {
-      type: "session_before_compact",
-      preparation: {
-        messagesToSummarize: [
-          { role: "user", content: "Remember the deployment checklist." },
-        ],
-        turnPrefixMessages: [],
-      },
-    });
-    await first.shutdown();
-
-    const second = harness();
-    await second.emit("session_start", { type: "session_start" }, "session-b");
-    const [result] = await second.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-      "session-b",
-    );
-    const message = (result as { message?: { content: string } })?.message;
-    expect(message?.content).toContain("Remember the deployment checklist.");
-  });
-
-  it("isolates handoffs by project cwd", async () => {
-    const projectA = path.join(dir, "project-a");
-    const projectB = path.join(dir, "project-b");
-    fs.mkdirSync(projectA);
-    fs.mkdirSync(projectB);
-
-    const first = harness();
-    await first.emit(
-      "session_start",
-      { type: "session_start" },
-      "s1",
-      projectA,
-    );
-    await first.emit(
-      "session_before_compact",
+  it("records compaction handoff through RPC and surfaces it next turn", async () => {
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
       {
-        type: "session_before_compact",
-        preparation: {
-          messagesToSummarize: [
-            { role: "user", content: "Only project A should see this." },
-          ],
-          turnPrefixMessages: [],
+        "ext.recordHandoff": (params) => {
+          expect(Array.isArray(params.messages)).toBe(true);
+          return { summary: "# Handoff\n- 修复边界" };
         },
+        "ext.recallForPrompt": () => ({ hits: [] }),
+        "ext.latestHandoff": () => ({ handoff: null }),
+        "ext.embedPending": () => ({ count: 0 }),
       },
-      "s1",
-      projectA,
+      calls,
     );
-    await first.shutdown();
-
-    const other = harness();
-    await other.emit(
-      "session_start",
-      { type: "session_start" },
-      "s2",
-      projectB,
-    );
-    const [miss] = await other.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-      "s2",
-      projectB,
-    );
-    expect(miss).toBeUndefined();
-
-    const same = harness();
-    await same.emit("session_start", { type: "session_start" }, "s3", projectA);
-    const [hit] = await same.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-      "s3",
-      projectA,
-    );
-    const message = (hit as { message?: { content: string } })?.message;
-    expect(message?.content).toContain("Only project A should see this.");
-  });
-
-  it("drops the pending handoff when compaction fails", async () => {
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
+    const h = createHarness(rpc);
     await h.emit("session_before_compact", {
       type: "session_before_compact",
       preparation: {
-        messagesToSummarize: [
-          { role: "user", content: "Should not be injected after failure." },
-        ],
+        messagesToSummarize: [{ role: "user", content: "修复记忆边界" }],
         turnPrefixMessages: [],
       },
     });
-    await h.emit("session_compact_failed", {
-      type: "session_compact_failed",
-      reason: "manual",
-      aborted: true,
-    });
-    const [result] = await h.emit(
+    const results = (await h.emit(
       "before_agent_start",
-      beforeAgentStartEvent("zebra"),
+      beforeAgentStartEvent("继续"),
+    )) as Array<{
+      message?: { content: string };
+    }>;
+    expect(results[0]?.message?.content ?? "").toContain("修复边界");
+    expect(calls.some((call) => call.method === "ext.recordHandoff")).toBe(
+      true,
     );
-    expect(result).toBeUndefined();
   });
-});
 
-describe("tool_call red line blocking", () => {
-  it("blocks matching tool calls and records the violation", async () => {
-    const h = harness();
+  it("does not inject previous session handoff when latestHandoff fails", async () => {
+    let failLatest = false;
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.latestHandoff": () => {
+          if (failLatest) throw new Error("sidecar down");
+          return { handoff: { summary: "旧会话 handoff" } };
+        },
+        "ext.recallForPrompt": () => ({ hits: [] }),
+        "ext.maybeCheckup": () => ({ ran: false, pending_embeddings: false }),
+        "ext.embedPending": () => ({ count: 0 }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
     await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "Never run rm -rf outside /tmp.",
-      keywords: "rm destructive shell",
-      links: "none",
-      redline: {
-        trigger: "rm\\s+-rf",
-        correct_action: "Ask before deleting outside /tmp.",
-        level: "block",
+    failLatest = true;
+    await h.emit("session_start", { type: "session_start" });
+    const results = (await h.emit(
+      "before_agent_start",
+      beforeAgentStartEvent("新会话"),
+    )) as Array<{ message?: { content: string } }>;
+    expect(results[0]?.message?.content ?? "").not.toContain("旧会话 handoff");
+  });
+
+  it("ignores late latestHandoff result from a previous session epoch", async () => {
+    const firstGate: { resolve: (value: unknown) => void } = {
+      resolve: () => {},
+    };
+    let latestCalls = 0;
+    const rpc: MemoryRpc = {
+      async call<T = unknown>(
+        method: string,
+        _params: Record<string, unknown> = {},
+      ): Promise<T> {
+        if (method === "ext.latestHandoff") {
+          latestCalls += 1;
+          if (latestCalls === 1) {
+            return (await new Promise<unknown>((resolve) => {
+              firstGate.resolve = resolve;
+            })) as T;
+          }
+          return { handoff: { summary: "新会话 handoff" } } as T;
+        }
+        if (method === "ext.recallForPrompt") return { hits: [] } as T;
+        if (method === "ext.maybeCheckup") {
+          return { ran: false, pending_embeddings: false } as T;
+        }
+        if (method === "ext.embedPending") return { count: 0 } as T;
+        throw new Error(`unexpected rpc ${method}`);
+      },
+    };
+    const h = createHarness(rpc);
+    const firstStart = h.emit("session_start", { type: "session_start" });
+    await Promise.resolve();
+    await h.emit("session_start", { type: "session_start" });
+    firstGate.resolve({ handoff: { summary: "旧会话 handoff" } });
+    await firstStart;
+    const results = (await h.emit(
+      "before_agent_start",
+      beforeAgentStartEvent("当前"),
+    )) as Array<{ message?: { content: string } }>;
+    const content = results[0]?.message?.content ?? "";
+    expect(content).toContain("新会话 handoff");
+    expect(content).not.toContain("旧会话 handoff");
+  });
+
+  it("clears pending compaction handoff on session_compact_failed", async () => {
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.recordHandoff": () => ({ summary: "压缩交接" }),
+        "ext.recallForPrompt": () => ({ hits: [] }),
+        "ext.embedPending": () => ({ count: 0 }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
+    await h.emit("session_before_compact", {
+      type: "session_before_compact",
+      preparation: { messagesToSummarize: [], turnPrefixMessages: [] },
+    });
+    await h.emit("session_compact_failed", { type: "session_compact_failed" });
+    const results = (await h.emit(
+      "before_agent_start",
+      beforeAgentStartEvent("继续"),
+    )) as Array<{ message?: { content: string } }>;
+    expect(results[0]?.message?.content ?? "").not.toContain("压缩交接");
+  });
+
+  it("passes project_key and session_id to recordHandoff", async () => {
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.latestHandoff": () => ({ handoff: null }),
+        "ext.recordHandoff": () => ({ summary: "交接" }),
+        "ext.embedPending": () => ({ count: 0 }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
+    await h.emit("session_start", { type: "session_start" });
+    await h.emit("session_before_compact", {
+      type: "session_before_compact",
+      preparation: { messagesToSummarize: [], turnPrefixMessages: [] },
+    });
+    const call = calls.find((item) => item.method === "ext.recordHandoff");
+    expect(call?.params.session_id).toBe("session-a");
+    expect(typeof call?.params.project_key).toBe("string");
+    expect(call?.params.project_key).not.toBe("");
+  });
+
+  it("skips RPC for memory_* tool calls and allows other tools when RPC fails", async () => {
+    let calls = 0;
+    const h = createHarness({
+      async call() {
+        calls += 1;
+        throw new Error("sidecar down");
       },
     });
-
-    const [blocked] = await h.emit("tool_call", {
+    const skipped = (await h.emit("tool_call", {
+      type: "tool_call",
+      toolName: "memory_query",
+      input: {},
+    })) as Array<unknown>;
+    expect(skipped[0]).toBeUndefined();
+    expect(calls).toBe(0);
+    const failed = (await h.emit("tool_call", {
       type: "tool_call",
       toolName: "bash",
-      toolCallId: "call-1",
-      input: { command: "rm -rf /Users/me/work" },
-    });
-    expect(blocked).toMatchObject({ block: true });
-    expect((blocked as { reason: string }).reason).toContain(
-      "Never run rm -rf outside /tmp.",
-    );
-
-    const [allowed] = await h.emit("tool_call", {
-      type: "tool_call",
-      toolName: "bash",
-      toolCallId: "call-2",
-      input: { command: "ls -la" },
-    });
-    expect(allowed).toBeUndefined();
-
-    const section = await h.callTool("memory_section", { id: 1 });
-    expect(section.text).toContain("violations=1");
+      input: { command: "ls" },
+    })) as Array<unknown>;
+    expect(failed[0]).toBeUndefined();
+    expect(calls).toBe(1);
   });
 });
 
-describe("P1 retrieval links and correction escalation", () => {
-  it("requires links from the current turn's retrieval results", async () => {
-    const h = harness();
+describe("embedding backfill", () => {
+  it("retries a queued request when the in-flight backfill fails", async () => {
+    let embedCalls = 0;
+    let rejectFirst: (error: Error) => void = () => {};
+    let signalFirst: () => void = () => {};
+    const firstStarted = new Promise<void>((resolve) => {
+      signalFirst = resolve;
+    });
+    const rpc: MemoryRpc = {
+      async call<T = unknown>(
+        method: string,
+        _params: Record<string, unknown> = {},
+      ): Promise<T> {
+        if (method === "ext.latestHandoff") return { handoff: null } as T;
+        if (method === "ext.upsert") {
+          return {
+            ok: true,
+            text: "Created memory #1",
+            data: {
+              tool: "memory_upsert",
+              ok: true,
+              id: 1,
+              claim: "规则",
+              base_hash: "h1",
+              provisional: 0,
+              notes: [],
+            },
+          } as T;
+        }
+        if (method === "ext.embedPending") {
+          embedCalls += 1;
+          if (embedCalls === 1) {
+            signalFirst();
+            return (await new Promise<never>((_resolve, reject) => {
+              rejectFirst = reject;
+            })) as T;
+          }
+          return { count: 0 } as T;
+        }
+        throw new Error(`unexpected rpc ${method}`);
+      },
+    };
+    const h = createHarness(rpc);
     await h.emit("session_start", { type: "session_start" });
-    const first = await h.callTool("memory_upsert", {
-      claim: "SQLite is the memory store.",
-      keywords: "sqlite memory",
+    await firstStarted;
+    await h.callTool("memory_upsert", {
+      claim: "规则",
+      keywords: ["x"],
       links: "none",
     });
-    expect(first.text).toContain("Created memory #1");
-
-    const noLinks = await h.callTool("memory_upsert", {
-      claim: "WAL mode is enabled for the memory store.",
-      keywords: "wal memory",
-    });
-    expect(noLinks.text).toContain("links is required on create");
-
-    const notRetrieved = await h.callTool("memory_upsert", {
-      claim: "WAL mode is enabled for the memory store.",
-      keywords: "wal memory",
-      links: [{ id: 1 }],
-    });
-    expect(notRetrieved.text).toContain("not retrieved this turn");
-
-    const query = await h.callTool("memory_query", {
-      query: "sqlite memory store",
-    });
-    expect(query.text).toContain("#1");
-    const linked = await h.callTool("memory_upsert", {
-      claim: "WAL mode is enabled for the memory store.",
-      keywords: "wal memory",
-      links: [{ id: 1, rel: "refines" }],
-    });
-    expect(linked.text).toContain("Created memory #2");
-  });
-
-  it("sends a pre-action correction notice on the second correction and blocks on the third", async () => {
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "Always run tests with grep.",
-      keywords: "grep tests",
-      links: "none",
-      redline: { trigger: "grep", level: "warn" },
-    });
-
-    const firstSection = await h.callTool("memory_section", { id: 1 });
-    const firstCorrection = await h.callTool("memory_upsert", {
-      id: 1,
-      base_hash: firstSection.details.base_hash,
-      claim: "Always run tests with rg.",
-      corrected: "use rg instead of grep",
-    });
-    expect(firstCorrection.text).toContain("第 1 次纠正");
-
-    const [allowed] = await h.emit("tool_call", {
-      type: "tool_call",
-      toolName: "bash",
-      toolCallId: "call-1",
-      input: { command: "grep foo" },
-    });
-    expect(allowed).toBeUndefined();
-    expect(h.sentMessages).toHaveLength(0);
-
-    const secondSection = await h.callTool("memory_section", { id: 1 });
-    await h.callTool("memory_upsert", {
-      id: 1,
-      base_hash: secondSection.details.base_hash,
-      claim: "Always run tests with rg, never grep.",
-      corrected: "do not call grep",
-    });
-    const [noticed] = await h.emit("tool_call", {
-      type: "tool_call",
-      toolName: "bash",
-      toolCallId: "call-2",
-      input: { command: "grep foo" },
-    });
-    expect(noticed).toBeUndefined();
-    expect(h.sentMessages).toHaveLength(1);
-    expect(h.sentMessages[0]?.message.customType).toBe("memory-correction");
-    expect(h.sentMessages[0]?.message.content).toContain("corrected 2 times");
-
-    const thirdSection = await h.callTool("memory_section", { id: 1 });
-    await h.callTool("memory_upsert", {
-      id: 1,
-      base_hash: thirdSection.details.base_hash,
-      corrected: "still grepping",
-    });
-    const [blocked] = await h.emit("tool_call", {
-      type: "tool_call",
-      toolName: "bash",
-      toolCallId: "call-3",
-      input: { command: "grep foo" },
-    });
-    expect(blocked).toMatchObject({ block: true });
-    expect((blocked as { reason: string }).reason).toContain(
-      "corrected 3 times",
-    );
+    rejectFirst(new Error("temporary failure"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(embedCalls).toBe(2);
   });
 });
 
 describe("/memory command", () => {
-  it("lists, edits, shows and deletes memories from the command", async () => {
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "Original command claim.",
-      keywords: "command",
-      links: "none",
-    });
+  it("lists, edits and deletes through RPC", async () => {
+    const calls: RpcCall[] = [];
+    const notices: string[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.listNodes": () => ({
+          nodes: [{ id: 1, status: "active", pinned: true, claim: "规则" }],
+        }),
+        "ext.editClaim": () => ({
+          ok: true,
+          text: "Updated memory #1",
+          data: {},
+        }),
+        "ext.delete": () => ({
+          ok: true,
+          text: "Deleted memory #1: 规则",
+          data: {},
+        }),
+        "ext.section": () => ({
+          ok: true,
+          text: "## memory_section #1",
+          data: {},
+        }),
+        "ext.doctor": () => ({ ok: true, text: "## memory_doctor", data: {} }),
+        "ext.embedPending": () => ({ count: 0 }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
     const command = h.commands.get("memory");
     expect(command).toBeDefined();
-    const notifications: Array<{ text: string; level: string }> = [];
-    const commandCtx = {
-      ui: {
-        notify: (text: string, level = "info") =>
-          notifications.push({ text, level }),
-      },
-    };
-    const run = async (args: string) => {
-      await command?.handler(args, commandCtx);
-      return notifications.at(-1);
-    };
-
-    expect((await run("list"))?.text).toContain(
-      "#1 [active] Original command claim.",
-    );
-    expect((await run("edit 1 Edited command claim."))?.text).toContain(
-      "Edited command claim.",
-    );
-    expect((await run("show 1"))?.text).toContain("Edited command claim.");
-    expect((await run("embed"))?.text).toContain(
-      "Embedding pending memories in background.",
-    );
-    expect((await run("doctor"))?.text).toContain("## memory_doctor");
-    expect((await run("delete 1"))?.text).toContain("Deleted memory #1");
-    expect((await run("show 1"))?.level).toBe("warning");
-    expect((await run("unknown"))?.level).toBe("warning");
-  });
-});
-
-describe("supplement reminder at settle", () => {
-  it("surfaces failed writes and provisional claims once, then stops", async () => {
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
-    await h.emit("before_agent_start", beforeAgentStartEvent("hello"));
-
-    const failed = await h.callTool("memory_upsert", {
-      claim: "WAL mode is enabled.",
-      keywords: "wal",
-    });
-    expect(failed.text).toContain("links is required on create");
-
-    const provisional = await h.callTool("memory_upsert", {
-      claim: "Temporary claim awaiting verification.",
-      keywords: "temporary",
-      links: "none",
-      provisional: 2,
-    });
-    expect(provisional.text).toContain("补提");
-
-    const [settled] = await h.emit("agent_before_settle", {
-      type: "agent_before_settle",
-    });
-    const result = settled as {
-      entries?: Array<{ customType?: string; content?: string }>;
-      continue?: boolean;
-    };
-    expect(result?.continue).toBe(true);
-    const entry = result?.entries?.[0];
-    expect(entry?.customType).toBe("memory-supplement");
-    expect(entry?.content).toContain("WAL mode is enabled.");
-    expect(entry?.content).toContain("Temporary claim awaiting verification.");
-
-    const [second] = await h.emit("agent_before_settle", {
-      type: "agent_before_settle",
-    });
-    expect(second).toBeUndefined();
-  });
-});
-
-describe("automatic periodic checkup", () => {
-  it("auto-arbitrates dominated conflicts and injects remaining findings once per interval", async () => {
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "SQLite memory store lives locally.",
-      keywords: "sqlite memory",
-      links: "none",
-      pinned: true,
-    });
-    await h.callTool("memory_upsert", {
-      claim: "SQLite memory store lives locally in WAL.",
-      keywords: "sqlite memory",
-      links: "none",
-    });
-    await h.callTool("memory_upsert", {
-      claim: "Orphan note kept for review.",
-      keywords: "orphan",
-      links: "none",
-    });
-
-    const [first] = await h.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-    );
-    const message = (first as { message?: { content: string } } | undefined)
-      ?.message;
-    expect(message?.content).toContain("<memory-checkup>");
-    expect(message?.content).toContain("Auto-arbitrated 1 conflict(s)");
-    expect(message?.content).toContain("#1 supersedes #2");
-    expect(message?.content).toContain("1 orphan(s)");
-    expect(message?.content).toContain("memory_doctor");
-
-    const section = await h.callTool("memory_section", { id: 2 });
-    expect(section.text).toContain("status: superseded");
-
-    const [repeat] = await h.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-    );
-    expect(repeat).toBeUndefined();
-  });
-
-  it("respects PI_MEMORY_CHECKUP_HOURS=0 to disable automatic checkups", async () => {
-    process.env.PI_MEMORY_CHECKUP_HOURS = "0";
-    const h = harness();
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "Orphan note kept for review.",
-      keywords: "orphan",
-      links: "none",
-    });
-    const [result] = await h.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("zebra"),
-    );
-    expect(result).toBeUndefined();
-  });
-});
-
-describe("embedding integration", () => {
-  it("auto-recalls semantically related memories without lexical overlap", async () => {
-    const embedder: TextEmbedder = {
-      modelId: "fake-e5",
-      dim: 4,
-      async embed(texts) {
-        return texts.map((text) => {
-          if (text.startsWith("query: ")) {
-            return Float32Array.from([1, 0, 0, 0]);
-          }
-          if (text.toLowerCase().includes("alpha")) {
-            return Float32Array.from([1, 0, 0, 0]);
-          }
-          return Float32Array.from([0, 1, 0, 0]);
-        });
-      },
-    };
-    const h = harness({ loadEmbedder: async () => embedder });
-    await h.emit("session_start", { type: "session_start" });
-    const created = await h.callTool("memory_upsert", {
-      claim: "Alpha deployment rule.",
-      keywords: "alpha deploy",
-      links: "none",
-    });
-    expect(created.text).toContain("Created memory #1");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    const event = beforeAgentStartEvent("omega language");
-    const [result] = await h.emit("before_agent_start", event);
-    const message = (result as { message?: { content: string } } | undefined)
-      ?.message;
-    expect(message?.content).toContain("Alpha deployment rule.");
-
-    const queried = await h.callTool("memory_query", {
-      query: "omega language",
-    });
-    expect(queried.text).toContain("Alpha deployment rule.");
-  });
-
-  it("falls back to lexical recall when no embedder is available", async () => {
-    const h = harness({ loadEmbedder: async () => null });
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "SQLite memory store.",
-      keywords: "sqlite memory",
-      links: "none",
-    });
-    const [result] = await h.emit(
-      "before_agent_start",
-      beforeAgentStartEvent("sqlite memory"),
-    );
-    const message = (result as { message?: { content: string } } | undefined)
-      ?.message;
-    expect(message?.content).toContain("SQLite memory store.");
-  });
-});
-
-describe("semantic dedupe, doctor diagnostics and recall feedback", () => {
-  function alphaEmbedder(): TextEmbedder {
-    return {
-      modelId: "fake-e5",
-      dim: 4,
-      async embed(texts) {
-        return texts.map((text) =>
-          text.toLowerCase().includes("alpha")
-            ? Float32Array.from([1, 0, 0, 0])
-            : Float32Array.from([0, 1, 0, 0]),
-        );
-      },
-    };
-  }
-
-  it("adds a semantic duplicate hint to the upsert receipt", async () => {
-    const h = harness({ loadEmbedder: async () => alphaEmbedder() });
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "Alpha deployment rule.",
-      keywords: "alpha deploy",
-      links: "none",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    const second = await h.callTool("memory_upsert", {
-      claim: "Alpha deployment variant.",
-      keywords: "alpha variant",
-      links: "none",
-    });
-    expect(second.text).toContain("语义相近记忆 #1");
-    expect(
-      (
-        second.details.semantic_similar as Array<{ id: number; cosine: number }>
-      )[0],
-    ).toMatchObject({ id: 1, cosine: 1 });
-  });
-
-  it("reports embedding availability and coverage in memory_doctor", async () => {
-    const h = harness({ loadEmbedder: async () => alphaEmbedder() });
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "Alpha coverage rule.",
-      keywords: "alpha",
-      links: "none",
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    const report = await h.callTool("memory_doctor", {});
-    expect(report.text).toContain(
-      "embedding: model=fake-e5 status=ready | active=1 embedded=1 pending=0",
-    );
-    expect(report.details.embedding).toMatchObject({
-      model: "fake-e5",
-      ready: true,
-      active: 1,
-      embedded: 1,
-      pending: 0,
-    });
-
-    const unavailable = harness({ loadEmbedder: async () => null });
-    await unavailable.emit("session_start", { type: "session_start" });
-    await unavailable.callTool("memory_upsert", {
-      claim: "Uncovered rule.",
-      keywords: "uncovered",
-      links: "none",
-    });
-    const missing = await unavailable.callTool("memory_doctor", {});
-    expect(missing.text).toContain("status=unavailable");
-    expect(missing.details.embedding).toMatchObject({
-      ready: false,
-      active: 2,
-      embedded: 0,
-      pending: 2,
-    });
-  });
-
-  it("logs query/auto recall and marks a hit touched after memory_touch", async () => {
-    const h = harness({ loadEmbedder: async () => null });
-    await h.emit("session_start", { type: "session_start" });
-    await h.callTool("memory_upsert", {
-      claim: "SQLite memory rule.",
-      keywords: "sqlite memory",
-      links: "none",
-    });
-    await h.emit("before_agent_start", beforeAgentStartEvent("sqlite memory"));
-    await h.callTool("memory_query", { query: "sqlite memory" });
-    await h.callTool("memory_touch", { id: 1 });
-    const report = await h.callTool("memory_doctor", {});
-    expect(report.details.recall).toEqual({
-      total: 2,
-      with_hits: 2,
-      touched: 1,
-    });
-    expect(report.text).toContain("recall: logged=2 with_hits=2 touched=1");
+    if (!command) return;
+    const ctx = makeCtx("s", "/work", notices);
+    await command.handler("list", ctx);
+    await command.handler("show 1", ctx);
+    await command.handler("edit 1 新规则", ctx);
+    await command.handler("delete 1", ctx);
+    await command.handler("doctor 30", ctx);
+    await command.handler("embed", ctx);
+    expect(notices.join("\n")).toContain("#1 [active, pinned] 规则");
+    expect(notices.join("\n")).toContain("Updated memory #1");
+    expect(notices.join("\n")).toContain("Deleted memory #1");
+    expect(notices.join("\n")).toContain("Embedding pending memories");
+    expect(calls.map((call) => call.method)).toEqual([
+      "ext.listNodes",
+      "ext.section",
+      "ext.editClaim",
+      "ext.delete",
+      "ext.doctor",
+      "ext.embedPending",
+    ]);
   });
 });

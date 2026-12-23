@@ -1,5 +1,3 @@
-import os from "node:os";
-import path from "node:path";
 import type {
   AgentToolResult,
   ExtensionAPI,
@@ -13,52 +11,36 @@ import {
 } from "../shared/structured-result.ts";
 import {
   DEFAULT_RECALL_LIMIT,
-  type EmbeddingStatus,
   formatMemoryMessage,
   formatMemorySection,
   isAutoArbitrateEnabled,
   isMemoryDisabled,
   isProvisionalAutoArchiveEnabled,
-  normalizeClaim,
   resolveCheckupHours,
-  resolveEmbedTimeoutMs,
-  resolveMemoryDir,
   resolveProvisionalAgedDays,
   resolveProvisionalArchiveDays,
-} from "./core.ts";
-import {
-  E5_MODEL_ID,
-  loadConfiguredEmbedder,
-  type TextEmbedder,
-} from "./embedder.ts";
-import {
-  type ArbitrateParams,
-  arbitrateMemory,
-  type DoctorParams,
-  deleteMemory,
-  doctorMemory,
-  editMemoryClaim,
-  embedPendingVectors,
-  evaluateToolCall,
-  hotMemories,
-  type QueryParams,
-  queryMemory,
-  type RecallHit,
-  readSection,
-  recallForPrompt,
-  recordCompactionHandoff,
-  runCheckup,
-  semanticDuplicateHints,
-  semanticScoresForQuery,
-  type TimelineParams,
-  type ToolOutcome,
-  timelineMemory,
-  touchMemory,
-  type UpsertParams,
-  upsertMemory,
-} from "./operations.ts";
+} from "./format.ts";
 import { resolveProjectKey } from "./project.ts";
-import { MemoryStore } from "./store.ts";
+import { createSidecarRpc, type MemoryRpc } from "./rpc.ts";
+import {
+  beginUserTurn,
+  clearPendingHandoff,
+  ensureSessionIdentity,
+  failEmbedding,
+  finishEmbeddingCycle,
+  handoffStartupLoaded,
+  initialMemorySessionState,
+  recordCompactionHandoff,
+  recordRecallHits,
+  recordRetrievedOutcome,
+  recordUpsertResult,
+  requestEmbedding,
+  retrievedIdsOf,
+  shutdownSession,
+  startSession,
+  takePendingHandoff,
+  takeSettleReminder,
+} from "./session-state.ts";
 
 const log = createLogger("memory", { stderr: null });
 
@@ -74,33 +56,23 @@ const querySchema = Type.Object({
   status: Type.Optional(Type.Union([nodeStatusSchema, Type.Literal("all")])),
 });
 
-const sectionSchema = Type.Object({
-  id: Type.Integer({ minimum: 1 }),
-});
-
-const touchSchema = Type.Object({
-  id: Type.Integer({ minimum: 1 }),
-});
-
+const sectionSchema = Type.Object({ id: Type.Integer({ minimum: 1 }) });
+const touchSchema = Type.Object({ id: Type.Integer({ minimum: 1 }) });
 const hotSchema = Type.Object({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
 });
-
 const doctorSchema = Type.Object({
   stale_days: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
-
 const arbitrateSchema = Type.Object({
   winner_id: Type.Integer({ minimum: 1 }),
   loser_id: Type.Integer({ minimum: 1 }),
   reason: Type.Optional(Type.String()),
 });
-
 const timelineSchema = Type.Object({
   id: Type.Integer({ minimum: 1 }),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
 });
-
 const upsertSchema = Type.Object({
   id: Type.Optional(Type.Integer({ minimum: 1 })),
   base_hash: Type.Optional(Type.String()),
@@ -141,6 +113,19 @@ const upsertSchema = Type.Object({
   corrected: Type.Optional(Type.String()),
 });
 
+type ToolOutcome = {
+  ok: boolean;
+  text: string;
+  data: Record<string, StructuredPayload>;
+};
+type RecallHit = {
+  id: number;
+  claim: string;
+  anchors: string;
+  score?: number;
+  confidence?: number;
+};
+
 function sessionIdOf(ctx: ExtensionContext): string {
   try {
     return ctx.sessionManager.getSessionId();
@@ -154,29 +139,8 @@ function projectKeyOf(ctx: ExtensionContext): string {
 }
 
 export type MemoryExtensionDeps = {
-  loadEmbedder?: () => Promise<TextEmbedder | null>;
+  rpc?: MemoryRpc;
 };
-
-function withTimeout<T>(
-  promise: Promise<T>,
-  ms: number,
-): Promise<T | undefined> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (value: T | undefined) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(value);
-    };
-    timer = setTimeout(() => finish(undefined), ms);
-    promise.then(
-      (value) => finish(value),
-      () => finish(undefined),
-    );
-  });
-}
 
 export function createMemoryExtension(
   pi: ExtensionAPI,
@@ -187,256 +151,80 @@ export function createMemoryExtension(
     return;
   }
 
-  const dbPath = path.join(
-    resolveMemoryDir(process.env, os.homedir()),
-    "memory.db",
-  );
-  let store: MemoryStore | null = null;
-
-  const getStore = (): MemoryStore => {
-    if (!store) store = MemoryStore.open(dbPath);
-    return store;
+  const rpc = deps.rpc ?? createSidecarRpc();
+  const checkupHours = resolveCheckupHours(process.env);
+  const provisionalConfig = {
+    provisional_aged_days: resolveProvisionalAgedDays(process.env),
+    provisional_archive_days: resolveProvisionalArchiveDays(process.env),
+  };
+  const checkupConfig = {
+    checkup_hours: checkupHours,
+    auto_arbitrate: isAutoArbitrateEnabled(process.env),
+    auto_archive_provisional: isProvisionalAutoArchiveEnabled(process.env),
+    ...provisionalConfig,
   };
 
-  const loadEmbedder = deps.loadEmbedder ?? loadConfiguredEmbedder;
-  const embedTimeoutMs = resolveEmbedTimeoutMs(process.env);
-  let embedder: TextEmbedder | null = null;
-  let embedderLoad: Promise<TextEmbedder | null> | null = null;
-  let embedderResolved = false;
-  let embedRunning = false;
-  let embedQueued = false;
-
-  const ensureEmbedder = (): Promise<TextEmbedder | null> => {
-    if (embedder) return Promise.resolve(embedder);
-    if (embedderLoad) return embedderLoad;
-    embedderLoad = loadEmbedder()
-      .then((loaded) => {
-        embedder = loaded;
-        embedderResolved = true;
-        if (!loaded) log.info("memory embedder unavailable; lexical fallback");
-        return loaded;
-      })
-      .catch((error) => {
-        log.warn("memory embedder load failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-        embedderResolved = true;
-        return null;
-      });
-    return embedderLoad;
-  };
-
-  const readyEmbedder = async (): Promise<TextEmbedder | null> => {
-    if (embedder) return embedder;
-    if (!embedderLoad) return null;
-    return (await withTimeout(embedderLoad, embedTimeoutMs)) ?? null;
-  };
-
-  const semanticScoresFor = async (
-    memory: MemoryStore,
-    query: string,
-  ): Promise<ReadonlyMap<number, number> | undefined> => {
-    try {
-      const active = await readyEmbedder();
-      if (!active) return undefined;
-      return await withTimeout(
-        semanticScoresForQuery(memory, active, query),
-        embedTimeoutMs,
-      );
-    } catch (error) {
-      log.warn("memory semantic recall failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-    }
-  };
-
-  const embeddingStatusFor = async (
-    memory: MemoryStore,
-  ): Promise<EmbeddingStatus> => {
-    const ready = await readyEmbedder();
-    const model = ready?.modelId ?? embedder?.modelId ?? E5_MODEL_ID;
-    const coverage = memory.embeddingCoverage(model);
-    return {
-      model,
-      ready: Boolean(ready),
-      active: coverage.active,
-      embedded: coverage.embedded,
-      pending: coverage.pending,
-    };
-  };
-
-  const logRecall = (
-    memory: MemoryStore,
-    source: string,
-    query: string,
-    hits: Array<{ id: number; score?: number; confidence?: number }>,
-  ): void => {
-    try {
-      memory.recordRecall({
-        at: new Date().toISOString(),
-        source,
-        query: query.slice(0, 200),
-        hits,
-      });
-    } catch (error) {
-      log.warn("memory recall log failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
-  const recallHitsFromOutcome = (
-    outcome: ToolOutcome,
-  ): Array<{ id: number; score?: number; confidence?: number }> => {
-    const data = outcome.data as Record<string, unknown>;
-    if (!Array.isArray(data.hits)) return [];
-    const hits: Array<{
-      id: number;
-      score?: number;
-      confidence?: number;
-    }> = [];
-    for (const hit of data.hits) {
-      if (!hit || typeof hit !== "object") continue;
-      const item = hit as {
-        id?: unknown;
-        score?: unknown;
-        confidence?: unknown;
-      };
-      if (typeof item.id !== "number") continue;
-      const entry: { id: number; score?: number; confidence?: number } = {
-        id: item.id,
-      };
-      if (typeof item.score === "number") entry.score = item.score;
-      if (typeof item.confidence === "number") {
-        entry.confidence = item.confidence;
-      }
-      hits.push(entry);
-    }
-    return hits;
-  };
+  let sessionState = initialMemorySessionState();
 
   const kickEmbedding = (): void => {
-    if (embedRunning) {
-      embedQueued = true;
-      return;
-    }
-    embedRunning = true;
+    const requested = requestEmbedding(sessionState);
+    sessionState = requested.state;
+    if (!requested.start) return;
     void (async () => {
-      try {
-        const active = await ensureEmbedder();
-        if (!active) return;
-        const memory = getStore();
-        do {
-          embedQueued = false;
-          for (let batch = 0; batch < 20; batch += 1) {
-            const count = await embedPendingVectors(
-              memory,
-              active,
-              new Date(),
-              16,
-            );
-            if (count === 0) break;
+      for (;;) {
+        try {
+          for (;;) {
+            for (let batch = 0; batch < 20; batch += 1) {
+              const result = await rpc.call<{ count?: number }>(
+                "ext.embedPending",
+                { limit: 16 },
+              );
+              if (!result || (result.count ?? 0) === 0) break;
+            }
+            const cycle = finishEmbeddingCycle(sessionState);
+            sessionState = cycle.state;
+            if (!cycle.again) return;
           }
-        } while (embedQueued);
-      } catch (error) {
-        log.warn("memory embedding backfill failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        embedRunning = false;
+        } catch (error) {
+          log.warn("memory embedding backfill failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          const failed = failEmbedding(sessionState);
+          sessionState = failed.state;
+          if (!failed.retry) return;
+        }
       }
     })();
   };
 
-  const checkupHours = resolveCheckupHours(process.env);
-  const autoArbitrate = isAutoArbitrateEnabled(process.env);
-  const provisionalAgedDays = resolveProvisionalAgedDays(process.env);
-  const provisionalArchiveDays = resolveProvisionalArchiveDays(process.env);
-  const autoArchiveProvisional = isProvisionalAutoArchiveEnabled(process.env);
-  const checkupMetaKey = "last_checkup_at";
-
-  let sessionId = "ephemeral";
-  let projectKey: string | null = null;
-  let wakeupDone = false;
-  let startupHandoff: string | null = null;
-  let pendingHandoff: string | null = null;
-  const injectedRecallTurn = new Map<number, number>();
-  let userTurnCount = 0;
-  const retrievedIds = new Set<number>();
-  const pendingFailures = new Map<string, { claim: string; error: string }>();
-  const dirtyProvisionalIds = new Set<number>();
-  let supplementReminded = false;
-
-  const trackUpsertResult = (
-    memory: MemoryStore,
-    outcome: ToolOutcome,
-    params: UpsertParams,
-  ): void => {
-    const key =
-      params.id !== undefined
-        ? `id:${params.id}`
-        : `claim:${normalizeClaim(params.claim ?? "")}`;
-    if (!outcome.ok) {
-      const error = String(
-        (outcome.data as { error?: unknown }).error ?? outcome.text,
-      );
-      pendingFailures.set(key, {
-        claim: params.claim ?? `#${params.id ?? "?"}`,
-        error,
-      });
-      return;
-    }
-    pendingFailures.delete(key);
-    const data = outcome.data as Record<string, unknown>;
-    const id = typeof data.id === "number" ? data.id : params.id;
-    if (
-      typeof id !== "number" ||
-      (data.action !== "created" && data.action !== "updated")
-    )
-      return;
-    const node = memory.getNode(id);
-    if (node && node.provisional === 2) dirtyProvisionalIds.add(id);
-    else dirtyProvisionalIds.delete(id);
+  const trackRetrieved = (outcome: ToolOutcome): void => {
+    sessionState = recordRetrievedOutcome(sessionState, outcome.data);
   };
 
-  const trackRetrieved = (outcome: ToolOutcome): void => {
-    const data = outcome.data as Record<string, unknown>;
-    if (data.tool === "memory_section" && typeof data.id === "number") {
-      retrievedIds.add(data.id);
-    }
-    const hits = data.hits;
-    if (Array.isArray(hits)) {
-      for (const hit of hits) {
-        if (hit && typeof hit === "object") {
-          const id = (hit as { id?: unknown }).id;
-          if (typeof id === "number") retrievedIds.add(id);
-        }
-      }
-    }
-    const nodes = data.nodes;
-    if (Array.isArray(nodes)) {
-      for (const node of nodes) {
-        if (node && typeof node === "object") {
-          const id = (node as { id?: unknown }).id;
-          if (typeof id === "number") retrievedIds.add(id);
-        }
-      }
-    }
+  const trackUpsertOutcome = (
+    outcome: {
+      ok: boolean;
+      text?: string;
+      data?: Record<string, unknown>;
+    },
+    params: { id?: number; claim?: string },
+  ): void => {
+    sessionState = recordUpsertResult(sessionState, params, outcome);
   };
 
   const runTool = async (
-    fn: (memory: MemoryStore) => ToolOutcome | Promise<ToolOutcome>,
+    tool: string,
+    fn: () => Promise<ToolOutcome> | ToolOutcome,
   ): Promise<AgentToolResult<StructuredPayload>> => {
     try {
-      const outcome = await fn(getStore());
+      const outcome = await fn();
       trackRetrieved(outcome);
       return structuredResult(outcome.text, outcome.data);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      log.warn("memory tool failed", { error: message });
+      log.warn("memory tool failed", { tool, error: message });
       return structuredResult(`⚠️ memory error: ${message}`, {
-        tool: "memory",
+        tool,
         ok: false,
         error: message,
       });
@@ -455,24 +243,15 @@ export function createMemoryExtension(
       "Call memory_section on a hit when you need its body, edges, history or base_hash before editing.",
     ],
     parameters: querySchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool(async (memory) => {
-        const queryParams = params as QueryParams;
-        const semantic = await semanticScoresFor(
-          memory,
-          queryParams.query ?? "",
-        );
-        const outcome = queryMemory(memory, queryParams, { semantic });
-        if (outcome.ok) {
-          logRecall(
-            memory,
-            "memory_query",
-            queryParams.query ?? "",
-            recallHitsFromOutcome(outcome),
-          );
-        }
-        return outcome;
-      });
+    execute(_id, params) {
+      return runTool("memory_query", () =>
+        rpc.call<ToolOutcome>("ext.query", {
+          query: params.query,
+          limit: params.limit,
+          status: params.status,
+          semantic: true,
+        }),
+      );
     },
   });
 
@@ -492,64 +271,25 @@ export function createMemoryExtension(
       "Duplicate claims are rejected with the existing node id; update that node instead.",
     ],
     parameters: upsertSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool(async (memory) => {
-        const upsertParams = params as UpsertParams;
-        const outcome = upsertMemory(memory, upsertParams, new Date(), {
-          retrievedIds,
-        });
-        let finalOutcome = outcome;
-        if (outcome.ok) {
-          const data = outcome.data as Record<string, unknown>;
-          const shouldHint =
-            data.action === "created" ||
-            upsertParams.claim !== undefined ||
-            upsertParams.keywords !== undefined;
-          if (shouldHint) {
-            try {
-              const active = await readyEmbedder();
-              const id = typeof data.id === "number" ? data.id : undefined;
-              if (active && id !== undefined) {
-                const node = memory.getNode(id);
-                if (node) {
-                  const hints = await withTimeout(
-                    semanticDuplicateHints(memory, active, node),
-                    embedTimeoutMs,
-                  );
-                  if (hints && hints.length > 0) {
-                    const existingNotes = Array.isArray(data.notes)
-                      ? data.notes.map(String)
-                      : [];
-                    const hintNotes = hints.map(
-                      (hint) =>
-                        `补提：语义相近记忆 #${hint.id} (cos ${hint.cosine})「${hint.claim}」——像同一件事吗？若重复，用 memory_arbitrate 或 memory_upsert(id=${hint.id}, base_hash=${hint.baseHash}, status="superseded")。`,
-                    );
-                    finalOutcome = {
-                      ...outcome,
-                      text: [outcome.text, ...hintNotes].join("\n"),
-                      data: {
-                        ...data,
-                        notes: [...existingNotes, ...hintNotes],
-                        semantic_similar: hints.map((hint) => ({
-                          id: hint.id,
-                          cosine: hint.cosine,
-                          claim: hint.claim,
-                        })),
-                      } as StructuredPayload,
-                    };
-                  }
-                }
-              }
-            } catch (error) {
-              log.warn("memory semantic duplicate hint failed", {
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-          }
+    execute(_id, params) {
+      return runTool("memory_upsert", async () => {
+        try {
+          const outcome = await rpc.call<ToolOutcome>("ext.upsert", {
+            ...params,
+            retrieved_ids: retrievedIdsOf(sessionState),
+          });
+          trackUpsertOutcome(outcome, params);
+          if (outcome.ok) kickEmbedding();
+          return outcome;
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          trackUpsertOutcome(
+            { ok: false, text: message, data: { error: message } },
+            params,
+          );
+          throw error;
         }
-        trackUpsertResult(memory, finalOutcome, upsertParams);
-        if (finalOutcome.ok) kickEmbedding();
-        return finalOutcome;
       });
     },
   });
@@ -565,9 +305,9 @@ export function createMemoryExtension(
       "Use memory_section to read a node's full body and base_hash before editing it.",
     ],
     parameters: sectionSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool((memory) =>
-        readSection(memory, (params as { id: number }).id),
+    execute(_id, params) {
+      return runTool("memory_section", () =>
+        rpc.call<ToolOutcome>("ext.section", { id: params.id }),
       );
     },
   });
@@ -582,22 +322,10 @@ export function createMemoryExtension(
       "Use memory_touch when a retrieved memory actually shaped a decision or answer; skimming does not count.",
     ],
     parameters: touchSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool((memory) => {
-        const id = (params as { id: number }).id;
-        const now = new Date();
-        const outcome = touchMemory(memory, id, now);
-        if (outcome.ok) {
-          try {
-            memory.markRecallTouched(id, now.toISOString());
-          } catch (error) {
-            log.warn("memory mark recall touched failed", {
-              error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
-        return outcome;
-      });
+    execute(_id, params) {
+      return runTool("memory_touch", () =>
+        rpc.call<ToolOutcome>("ext.touch", { id: params.id }),
+      );
     },
   });
 
@@ -612,9 +340,9 @@ export function createMemoryExtension(
       "Use memory_hot when memory_query cannot find the words, to see what has been active lately.",
     ],
     parameters: hotSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool((memory) =>
-        hotMemories(memory, (params as { limit?: number }).limit),
+    execute(_id, params) {
+      return runTool("memory_hot", () =>
+        rpc.call<ToolOutcome>("ext.hot", { limit: params.limit }),
       );
     },
   });
@@ -631,15 +359,13 @@ export function createMemoryExtension(
       "Use memory_arbitrate after memory_doctor reports a conflict to supersede the losing claim.",
     ],
     parameters: doctorSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool(async (memory) => {
-        const embedding = await embeddingStatusFor(memory);
-        return doctorMemory(memory, new Date(), params as DoctorParams, {
-          embedding,
-          provisionalAgedDays,
-          provisionalArchiveDays,
-        });
-      });
+    execute(_id, params) {
+      return runTool("memory_doctor", () =>
+        rpc.call<ToolOutcome>("ext.doctor", {
+          stale_days: params.stale_days,
+          ...provisionalConfig,
+        }),
+      );
     },
   });
 
@@ -654,9 +380,9 @@ export function createMemoryExtension(
       "Use memory_arbitrate with winner_id and loser_id when two claims conflict or one is outdated.",
     ],
     parameters: arbitrateSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool((memory) =>
-        arbitrateMemory(memory, params as ArbitrateParams, new Date()),
+    execute(_id, params) {
+      return runTool("memory_arbitrate", () =>
+        rpc.call<ToolOutcome>("ext.arbitrate", { ...params }),
       );
     },
   });
@@ -671,9 +397,12 @@ export function createMemoryExtension(
       "Use memory_timeline to inspect a node's history and how many times it was corrected.",
     ],
     parameters: timelineSchema,
-    execute(_id, params, _signal, _onUpdate, _ctx) {
-      return runTool((memory) =>
-        timelineMemory(memory, params as TimelineParams),
+    execute(_id, params) {
+      return runTool("memory_timeline", () =>
+        rpc.call<ToolOutcome>("ext.timeline", {
+          id: params.id,
+          limit: params.limit,
+        }),
       );
     },
   });
@@ -685,12 +414,18 @@ export function createMemoryExtension(
       const tokens = args.trim().split(/\s+/).filter(Boolean);
       const [subcommand = "list", ...rest] = tokens;
       try {
-        const memory = getStore();
-        const reply = (text: string, level: "info" | "warning" = "info") => {
+        const reply = (text: string, level: "info" | "warning" = "info") =>
           ctx.ui.notify(text, level);
-        };
         if (subcommand === "list") {
-          const nodes = memory.listNodes("all");
+          const result = await rpc.call<{
+            nodes?: Array<{
+              id: number;
+              status: string;
+              pinned: boolean;
+              claim: string;
+            }>;
+          }>("ext.listNodes", {});
+          const nodes = result?.nodes ?? [];
           if (nodes.length === 0) {
             reply("No memories stored yet.");
             return;
@@ -711,7 +446,7 @@ export function createMemoryExtension(
             reply("Usage: /memory show <id>", "warning");
             return;
           }
-          const outcome = readSection(memory, id);
+          const outcome = await rpc.call<ToolOutcome>("ext.section", { id });
           reply(outcome.text, outcome.ok ? "info" : "warning");
           return;
         }
@@ -722,7 +457,10 @@ export function createMemoryExtension(
             reply("Usage: /memory edit <id> <claim>", "warning");
             return;
           }
-          const outcome = editMemoryClaim(memory, id, claim, new Date());
+          const outcome = await rpc.call<ToolOutcome>("ext.editClaim", {
+            id,
+            claim,
+          });
           reply(outcome.text, outcome.ok ? "info" : "warning");
           return;
         }
@@ -732,7 +470,7 @@ export function createMemoryExtension(
             reply("Usage: /memory delete <id>", "warning");
             return;
           }
-          const outcome = deleteMemory(memory, id);
+          const outcome = await rpc.call<ToolOutcome>("ext.delete", { id });
           reply(outcome.text, outcome.ok ? "info" : "warning");
           return;
         }
@@ -742,19 +480,12 @@ export function createMemoryExtension(
           return;
         }
         if (subcommand === "doctor") {
-          const id = Number(rest[0]);
-          const embedding = await embeddingStatusFor(memory);
-          const outcome = doctorMemory(
-            memory,
-            new Date(),
-            Number.isInteger(id) && id > 0 ? { stale_days: id } : {},
-            {
-              embedding,
-              provisionalAgedDays,
-              provisionalArchiveDays,
-            },
-          );
-          reply(outcome.text);
+          const days = Number(rest[0]);
+          const outcome = await rpc.call<ToolOutcome>("ext.doctor", {
+            ...(Number.isInteger(days) && days > 0 ? { stale_days: days } : {}),
+            ...provisionalConfig,
+          });
+          reply(outcome.text, outcome.ok ? "info" : "warning");
           return;
         }
         reply(
@@ -771,18 +502,27 @@ export function createMemoryExtension(
   });
 
   pi.on("session_start", async (_event, ctx) => {
+    const sessionId = sessionIdOf(ctx);
+    let projectKey: string | null = null;
     try {
-      const memory = getStore();
-      sessionId = sessionIdOf(ctx);
       projectKey = projectKeyOf(ctx);
-      wakeupDone = false;
-      pendingHandoff = null;
-      injectedRecallTurn.clear();
-      userTurnCount = 0;
-      pendingFailures.clear();
-      dirtyProvisionalIds.clear();
-      supplementReminded = false;
-      startupHandoff = memory.latestHandoff(projectKey)?.summary ?? null;
+    } catch {
+      projectKey = null;
+    }
+    sessionState = startSession(sessionState, { sessionId, projectKey });
+    const sessionEpoch = sessionState.sessionEpoch;
+    try {
+      const result = await rpc.call<{ handoff?: { summary?: string } | null }>(
+        "ext.latestHandoff",
+        {
+          project_key: sessionState.projectKey,
+        },
+      );
+      sessionState = handoffStartupLoaded(
+        sessionState,
+        result?.handoff?.summary ?? null,
+        sessionEpoch,
+      );
       kickEmbedding();
     } catch (error) {
       log.warn("memory session_start failed", {
@@ -793,101 +533,65 @@ export function createMemoryExtension(
 
   pi.on("before_agent_start", async (event, ctx) => {
     try {
-      const memory = getStore();
-      if (sessionId === "ephemeral") sessionId = sessionIdOf(ctx);
+      sessionState = ensureSessionIdentity(sessionState, sessionIdOf(ctx));
       event.systemPromptOptions.sections.memory = formatMemorySection();
-
-      let handoff: string | undefined;
-      if (pendingHandoff) {
-        handoff = pendingHandoff;
-        pendingHandoff = null;
-        wakeupDone = true;
-      } else if (!wakeupDone) {
-        handoff = startupHandoff ?? undefined;
-        wakeupDone = true;
-      }
-
+      const taken = takePendingHandoff(sessionState);
+      sessionState = taken.state;
+      const handoff = taken.handoff;
       let hits: RecallHit[] = [];
       if (event.messageType === "user") {
-        supplementReminded = false;
-        retrievedIds.clear();
-        userTurnCount += 1;
+        const turn = beginUserTurn(sessionState);
+        sessionState = turn.state;
         if (event.prompt.trim()) {
-          const exclude = new Set<number>();
-          for (const [id, turn] of injectedRecallTurn) {
-            if (turn >= userTurnCount - 1) exclude.add(id);
+          try {
+            const result = await rpc.call<{ hits?: RecallHit[] }>(
+              "ext.recallForPrompt",
+              {
+                prompt: event.prompt,
+                limit: DEFAULT_RECALL_LIMIT,
+                exclude_ids: turn.excludeIds,
+                semantic: true,
+                log: true,
+              },
+            );
+            hits = Array.isArray(result?.hits) ? result.hits : [];
+          } catch (error) {
+            log.warn("memory semantic recall failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
           }
-          const semantic = await semanticScoresFor(memory, event.prompt);
-          hits = recallForPrompt(memory, event.prompt, {
-            limit: DEFAULT_RECALL_LIMIT,
-            excludeIds: exclude,
-            semantic,
-          });
-          logRecall(
-            memory,
-            "auto_recall",
-            event.prompt,
-            hits.map((hit) => ({
-              id: hit.id,
-              score: hit.score,
-              confidence: hit.confidence,
-            })),
-          );
-          for (const hit of hits) {
-            injectedRecallTurn.set(hit.id, userTurnCount);
-            retrievedIds.add(hit.id);
-          }
+          sessionState = recordRecallHits(sessionState, hits);
         }
       }
-
       let checkup: string | undefined;
       if (checkupHours > 0) {
-        const lastRaw = memory.getMeta(checkupMetaKey);
-        const lastMs = lastRaw ? Date.parse(lastRaw) : Number.NaN;
-        const now = new Date();
-        const due =
-          !Number.isFinite(lastMs) ||
-          now.getTime() - lastMs >= checkupHours * 3_600_000;
-        if (due) {
-          const loading =
-            !embedder && !embedderResolved && embedderLoad !== null;
-          if (loading) {
-            kickEmbedding();
-          } else {
-            const embedding = await embeddingStatusFor(memory);
-            if (embedding.ready && embedding.pending > 0) {
-              kickEmbedding();
-            } else {
-              const result = runCheckup(memory, now, {
-                autoArbitrate,
-                embedding,
-                autoArchiveProvisional,
-                provisionalAgedDays,
-                provisionalArchiveDays,
-              });
-              memory.setMeta(checkupMetaKey, now.toISOString());
-              if (result.hasIssues) checkup = result.text;
-            }
-          }
+        try {
+          const result = await rpc.call<{
+            ran?: boolean;
+            pending_embeddings?: boolean;
+            has_issues?: boolean;
+            text?: string;
+          }>("ext.maybeCheckup", { ...checkupConfig });
+          if (result?.pending_embeddings) kickEmbedding();
+          else if (result?.ran && result.has_issues) checkup = result.text;
+        } catch (error) {
+          log.warn("memory checkup failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
       }
-
       const content = formatMemoryMessage({
         handoff,
         hits: hits.map((hit) => ({
           id: hit.id,
           claim: hit.claim,
-          anchors: hit.anchors,
+          anchors: hit.anchors ?? "",
         })),
         checkup,
       });
       if (!content) return undefined;
       return {
-        message: {
-          customType: "memory-context",
-          content,
-          display: false,
-        },
+        message: { customType: "memory-context", content, display: false },
       };
     } catch (error) {
       log.warn("memory before_agent_start failed", {
@@ -898,16 +602,21 @@ export function createMemoryExtension(
   });
 
   pi.on("tool_call", async (event) => {
+    if (event.toolName.startsWith("memory_")) return undefined;
     try {
-      const decision = evaluateToolCall(
-        getStore(),
-        event.toolName,
-        event.input,
-        new Date(),
-      );
-      if (decision?.action === "block") {
+      const result = await rpc.call<{
+        decision?: {
+          action: "block" | "notify";
+          reason: string;
+          redlineId: number;
+        } | null;
+      }>("ext.evaluateToolCall", {
+        tool_name: event.toolName,
+        input: event.input,
+      });
+      const decision = result?.decision ?? null;
+      if (decision?.action === "block")
         return { block: true, reason: decision.reason };
-      }
       if (decision?.action === "notify") {
         try {
           await pi.sendMessage(
@@ -933,47 +642,15 @@ export function createMemoryExtension(
   });
 
   pi.on("agent_before_settle", async () => {
-    if (supplementReminded) return undefined;
-    const lines: string[] = [];
-    try {
-      if (pendingFailures.size > 0) {
-        lines.push(
-          "补提：以下记忆写入未成功，请重试 memory_upsert 或向用户说明:",
-        );
-        for (const item of pendingFailures.values()) {
-          lines.push(`- ${item.claim} — ${item.error}`);
-        }
-      }
-      if (dirtyProvisionalIds.size > 0) {
-        const memory = getStore();
-        const items: string[] = [];
-        for (const id of dirtyProvisionalIds) {
-          const node = memory.getNode(id);
-          if (node) items.push(`- #${node.id} ${node.claim}`);
-        }
-        if (items.length > 0) {
-          lines.push(
-            "未决态：以下 provisional=2 记忆已写入但尚未定稿，确认后用 memory_section + memory_upsert(base_hash, provisional=0):",
-            ...items,
-          );
-        }
-      }
-    } catch (error) {
-      log.warn("memory agent_before_settle failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return undefined;
-    }
-    if (lines.length === 0) return undefined;
-    supplementReminded = true;
-    pendingFailures.clear();
-    dirtyProvisionalIds.clear();
+    const reminder = takeSettleReminder(sessionState);
+    sessionState = reminder.state;
+    if (reminder.lines.length === 0) return undefined;
     return {
       entries: [
         {
           type: "custom_message" as const,
           customType: "memory-supplement",
-          content: `<memory-supplement>\n${lines.join("\n")}\n</memory-supplement>`,
+          content: `<memory-supplement>\n${reminder.lines.join("\n")}\n</memory-supplement>`,
           display: false,
         },
       ],
@@ -983,20 +660,23 @@ export function createMemoryExtension(
 
   pi.on("session_before_compact", async (event, ctx) => {
     try {
-      const memory = getStore();
       const messages = [
         ...event.preparation.messagesToSummarize,
         ...event.preparation.turnPrefixMessages,
       ];
-      const key = projectKey ?? projectKeyOf(ctx);
-      const summary = recordCompactionHandoff(
-        memory,
-        sessionIdOf(ctx),
-        key,
+      const key = sessionState.projectKey ?? projectKeyOf(ctx);
+      const result = await rpc.call<{ summary?: string }>("ext.recordHandoff", {
+        session_id:
+          sessionState.sessionId === "ephemeral"
+            ? sessionIdOf(ctx)
+            : sessionState.sessionId,
+        project_key: key,
         messages,
-        new Date(),
+      });
+      sessionState = recordCompactionHandoff(
+        sessionState,
+        result?.summary ?? null,
       );
-      if (summary) pendingHandoff = summary;
     } catch (error) {
       log.warn("memory session_before_compact failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -1006,24 +686,12 @@ export function createMemoryExtension(
   });
 
   pi.on("session_compact_failed", async () => {
-    pendingHandoff = null;
+    sessionState = clearPendingHandoff(sessionState);
   });
 
   pi.on("session_shutdown", async () => {
-    try {
-      store?.close();
-    } catch (error) {
-      log.warn("memory close failed", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    store = null;
-    embedder = null;
-    embedderLoad = null;
-    embedderResolved = false;
-    pendingFailures.clear();
-    dirtyProvisionalIds.clear();
-    supplementReminded = false;
+    sessionState = shutdownSession(sessionState);
+    rpc.close?.();
   });
 }
 

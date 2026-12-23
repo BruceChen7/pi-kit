@@ -6,6 +6,7 @@ import {
   admit,
   appendTranscript,
   type Colorize,
+  clampToolsToParent,
   clipResult,
   collectWaitResult,
   createState,
@@ -18,6 +19,7 @@ import {
   isTerminal,
   MAX_RESULT_CHARS,
   normalizeTitle,
+  permissionsOfTools,
   progressLine,
   recentTranscriptLines,
   renderDoctor,
@@ -43,6 +45,15 @@ const runOf = (state: SubagentState, runId: string) => {
   const run = findRun(state, runId);
   if (!run) throw new Error(`missing run ${runId}`);
   return run;
+};
+
+const transcriptLineOf = (
+  event: Parameters<typeof eventToTranscriptLine>[0],
+  now: number,
+) => {
+  const line = eventToTranscriptLine(event, now);
+  if (line === null) throw new Error("expected transcript line");
+  return line;
 };
 
 const request = (runId: string, agent = "explore") => ({
@@ -1500,5 +1511,208 @@ describe("deliveryFor", () => {
 
     expect(delivery.deliver).toBe(false);
     expect(JSON.stringify(delivery)).not.toContain("我先去查一下");
+  });
+});
+
+describe("permissions and run metadata", () => {
+  it("clamps child tools to the parent and derives scope / capabilities", () => {
+    expect(
+      clampToolsToParent(["read", "edit", "bash"], ["read", "bash"]),
+    ).toEqual(["read", "bash"]);
+    expect(clampToolsToParent(["read", "edit"], [])).toEqual(["read", "edit"]);
+
+    const readOnly = permissionsOfTools([
+      "read",
+      "grep",
+      "subagent",
+      "subagent_wait",
+    ]);
+    expect(readOnly.scope).toBe("read-only");
+    expect(readOnly.capabilities).toEqual({
+      writeFiles: false,
+      execCommands: false,
+      network: false,
+    });
+
+    const write = permissionsOfTools(["read", "edit", "bash"], true);
+    expect(write.scope).toBe("read-write");
+    expect(write.capabilities).toEqual({
+      writeFiles: true,
+      execCommands: true,
+      network: true,
+    });
+  });
+
+  it("keeps admitted metadata for list / status views", () => {
+    const state = admit(
+      createState(),
+      {
+        ...request("a1", "general"),
+        tools: ["read", "edit"],
+        scope: "read-write",
+        capabilities: { writeFiles: true, execCommands: false, network: false },
+        parentTools: ["read", "edit", "bash"],
+        parentScope: "read-write",
+        parentCapabilities: {
+          writeFiles: true,
+          execCommands: true,
+          network: false,
+        },
+        model: "p1/m1",
+        thinking: "high",
+        parentRunId: "root",
+        retryOf: "old",
+        depth: 1,
+      },
+      4,
+      1000,
+    ).state;
+    const run = runOf(state, "a1");
+    expect(run.tools).toEqual(["read", "edit"]);
+    expect(run.scope).toBe("read-write");
+    expect(run.capabilities?.writeFiles).toBe(true);
+    expect(run.parentTools).toEqual(["read", "edit", "bash"]);
+    expect(run.model).toBe("p1/m1");
+    expect(run.thinking).toBe("high");
+    expect(run.parentRunId).toBe("root");
+    expect(run.retryOf).toBe("old");
+    expect(run.depth).toBe(1);
+  });
+});
+
+describe("tool transcript detail", () => {
+  it("captures target and merges the end output into the running tool line", () => {
+    let state = admit(createState(), request("a1"), 4, 1000).state;
+    const start = transcriptLineOf(
+      {
+        type: "tool_execution_start",
+        toolCallId: "c1",
+        toolName: "read",
+        args: { path: "app/a.ts" },
+      },
+      10,
+    );
+    expect(start).toEqual({
+      role: "tool",
+      text: "read app/a.ts",
+      at: 10,
+      toolCallId: "c1",
+      toolName: "read",
+      target: "app/a.ts",
+      status: "running",
+    });
+    state = appendTranscript(state, "a1", start);
+
+    const end = transcriptLineOf(
+      {
+        type: "tool_execution_end",
+        toolCallId: "c1",
+        toolName: "read",
+        result: { content: [{ type: "text", text: "export const a = 1;" }] },
+        isError: false,
+      },
+      20,
+    );
+    state = appendTranscript(state, "a1", end);
+    const run = runOf(state, "a1");
+    expect(run.transcript).toHaveLength(1);
+    expect(run.transcript[0]).toMatchObject({
+      role: "tool",
+      text: "read app/a.ts",
+      status: "done",
+      output: "export const a = 1;",
+    });
+  });
+
+  it("does not merge events across different toolCallIds", () => {
+    let state = admit(createState(), request("a1"), 4, 1000).state;
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_start",
+          toolCallId: "c1",
+          toolName: "read",
+          args: { path: "a.ts" },
+        },
+        10,
+      ),
+    );
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_start",
+          toolCallId: "c2",
+          toolName: "read",
+          args: { path: "b.ts" },
+        },
+        11,
+      ),
+    );
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_end",
+          toolCallId: "c1",
+          toolName: "read",
+          result: { content: [{ type: "text", text: "A" }] },
+          isError: false,
+        },
+        20,
+      ),
+    );
+    const transcript = runOf(state, "a1").transcript;
+    expect(transcript).toHaveLength(2);
+    expect(transcript[0]).toMatchObject({
+      toolCallId: "c1",
+      status: "done",
+      output: "A",
+    });
+    expect(transcript[1]).toMatchObject({
+      toolCallId: "c2",
+      status: "running",
+    });
+  });
+
+  it("updates a running tool line from partial output", () => {
+    let state = admit(createState(), request("a1"), 4, 1000).state;
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_start",
+          toolCallId: "c1",
+          toolName: "bash",
+          args: { command: "npm test" },
+        },
+        10,
+      ),
+    );
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_update",
+          toolCallId: "c1",
+          toolName: "bash",
+          partialResult: { content: [{ type: "text", text: "running..." }] },
+        },
+        15,
+      ),
+    );
+    const run = runOf(state, "a1");
+    expect(run.transcript).toHaveLength(1);
+    expect(run.transcript[0]).toMatchObject({
+      text: "bash npm test",
+      status: "running",
+      output: "running...",
+    });
   });
 });

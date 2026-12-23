@@ -29,6 +29,42 @@ const seeded = (status: "running" | "done" = "running") => {
 const request = (method: string, params?: unknown) =>
   ({ version: RPC_VERSION, id: "req1", method, params }) as never;
 
+const detailed = (status: "running" | "done") => {
+  const admitted = admit(
+    createState(),
+    {
+      runId: "a1",
+      agent: "explore",
+      task: "look around",
+      background: true,
+      tools: ["read", "grep"],
+      scope: "read-only",
+      capabilities: { writeFiles: false, execCommands: false, network: false },
+      parentTools: ["read", "grep", "bash"],
+      parentScope: "read-write",
+      parentCapabilities: {
+        writeFiles: true,
+        execCommands: true,
+        network: false,
+      },
+      model: "p1/m1",
+      thinking: "high",
+      parentRunId: "root",
+      depth: 1,
+    },
+    4,
+    1000,
+  ).state;
+  return status === "done"
+    ? settle(
+        admitted,
+        { runId: "a1", status: "failed", error: "boom" },
+        4,
+        2000,
+      )
+    : admitted;
+};
+
 describe("parseRpcRequest", () => {
   it("accepts a well-formed envelope", () => {
     const parsed = parseRpcRequest({ version: 1, id: "x", method: "list" });
@@ -238,5 +274,70 @@ describe("buildRunEvent", () => {
       agent: "explore",
       status: "done",
     });
+  });
+});
+
+describe("rpc detailed status and retry", () => {
+  it("returns permissions, transcript and nesting metadata", () => {
+    const outcome = handleRpc(
+      detailed("running"),
+      request("status", { runId: "a1" }),
+    );
+
+    expect(outcome.reply.ok).toBe(true);
+    if (!outcome.reply.ok) return;
+    expect(outcome.reply.result).toMatchObject({
+      runId: "a1",
+      task: "look around",
+      transcript: [],
+      tools: ["read", "grep"],
+      scope: "read-only",
+      capabilities: { writeFiles: false, execCommands: false, network: false },
+      parent: {
+        scope: "read-write",
+        capabilities: { writeFiles: true, execCommands: true, network: false },
+      },
+      model: "p1/m1",
+      thinking: "high",
+      parentRunId: "root",
+      depth: 1,
+    });
+  });
+
+  it("retries a finished run with a new id and keeps failure context", () => {
+    const outcome = handleRpc(
+      detailed("done"),
+      request("retry", { runId: "a1" }),
+      {
+        newRunId: "b2",
+      },
+    );
+
+    expect(outcome.reply).toMatchObject({
+      ok: true,
+      result: { accepted: true, runId: "b2", agent: "explore", retryOf: "a1" },
+    });
+    expect(outcome.action).toMatchObject({
+      kind: "retry",
+      runId: "a1",
+      newRunId: "b2",
+      agent: "explore",
+      background: true,
+    });
+    if (outcome.action?.kind !== "retry") return;
+    expect(outcome.action.task).toContain("look around");
+    expect(outcome.action.task).toContain("Previous attempt failed: boom");
+  });
+
+  it("refuses to retry a run that is still active", () => {
+    const outcome = handleRpc(
+      detailed("running"),
+      request("retry", { runId: "a1" }),
+      {
+        newRunId: "b2",
+      },
+    );
+    expect(outcome.reply.ok).toBe(false);
+    expect(outcome.action).toBeUndefined();
   });
 });

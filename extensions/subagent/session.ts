@@ -16,6 +16,7 @@ import {
   createCodemodeExtension,
   createMcpExtension,
   DefaultResourceLoader,
+  type ExtensionFactory,
   getAgentDir,
   type ProviderConfig,
   SessionManager,
@@ -46,6 +47,10 @@ export type BootChildInput = {
   parentModel: Model<any> | undefined;
   parentThinking: AgentThinking | undefined;
   capabilities: ChildCapabilities;
+  /** 生效的工具白名单（已按父会话收窄 + 嵌套工具名）。缺省用 profile.tools。 */
+  tools?: readonly string[];
+  /** 嵌套委派用的工具注册工厂（只在没到深度上限时给）。 */
+  extraExtensionFactories?: readonly ExtensionFactory[];
   modelRegistry?: ModelRegistryLike;
   /**
    * 父会话里由扩展注册的 provider 配置（cc-switch 这类本地网关就在其中）。
@@ -120,6 +125,7 @@ export function childResourceLoaderOptions(input: {
   profile: AgentProfile;
   capabilities: ChildCapabilities;
   providerRegistrations: readonly ProviderRegistration[];
+  extraExtensionFactories?: readonly ExtensionFactory[];
 }): ConstructorParameters<typeof DefaultResourceLoader>[0] {
   const extensionFactories = [
     ...(input.providerRegistrations.length > 0
@@ -127,6 +133,7 @@ export function childResourceLoaderOptions(input: {
       : []),
     ...(input.capabilities.codemode ? [createCodemodeExtension()] : []),
     ...(input.capabilities.mcp ? [createMcpExtension()] : []),
+    ...(input.extraExtensionFactories ?? []),
   ];
 
   return {
@@ -170,6 +177,9 @@ export async function bootChildSession(
       profile: input.profile,
       capabilities: input.capabilities,
       providerRegistrations,
+      ...(input.extraExtensionFactories === undefined
+        ? {}
+        : { extraExtensionFactories: input.extraExtensionFactories }),
     }),
   );
   await loader.reload();
@@ -179,7 +189,7 @@ export async function bootChildSession(
     agentDir,
     model,
     thinkingLevel: input.profile.thinking ?? input.parentThinking,
-    tools: [...input.profile.tools],
+    tools: [...(input.tools ?? input.profile.tools)],
     sessionManager: SessionManager.inMemory(input.cwd),
     resourceLoader: loader,
   });

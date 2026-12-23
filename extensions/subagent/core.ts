@@ -52,6 +52,7 @@ export type RunMeta = {
   scope?: PermissionScope;
   capabilities?: RunCapabilities;
   parentTools?: string[];
+  parentMcp?: boolean;
   parentScope?: PermissionScope;
   parentCapabilities?: RunCapabilities;
   model?: string;
@@ -326,6 +327,9 @@ export function admit(
     ...(request.parentTools === undefined
       ? {}
       : { parentTools: [...request.parentTools] }),
+    ...(request.parentMcp === undefined
+      ? {}
+      : { parentMcp: request.parentMcp }),
     ...(request.parentScope === undefined
       ? {}
       : { parentScope: request.parentScope }),
@@ -436,7 +440,6 @@ export function appendTranscript(
             previous.status !== "running" ||
             previous.toolName !== line.toolName ||
             (line.toolCallId !== undefined &&
-              previous.toolCallId !== undefined &&
               previous.toolCallId !== line.toolCallId)
           ) {
             continue;
@@ -458,7 +461,6 @@ export function appendTranscript(
             previous.status !== "running" ||
             previous.toolName !== line.toolName ||
             (line.toolCallId !== undefined &&
-              previous.toolCallId !== undefined &&
               previous.toolCallId !== line.toolCallId)
           ) {
             continue;

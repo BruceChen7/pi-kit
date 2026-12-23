@@ -267,6 +267,21 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   ) => void;
   /** 嵌套 run 的结果要回到派生它的子会话，而不是这个扩展所在的父会话。 */
   const deliverySinks = new Map<string, SendMessageSink>();
+  type LaunchContext = {
+    cwd: string;
+    parentModel?: ExtensionToolContext["model"];
+    parentThinking?: ExtensionToolContext["thinkingLevel"];
+    modelRegistry?: ExtensionToolContext["modelRegistry"];
+  };
+  /** 每个 run 创建时的启动上下文快照；launch 不重读会被后续工具调用改写的 lastContext。 */
+  const launchContexts = new Map<string, LaunchContext>();
+  /** 每个 run 的子会话消息入口：嵌套 run / 嵌套 retry 的结果回到派生它的那个子会话。 */
+  const childSenders = new Map<string, SendMessageSink>();
+  const clearRunResources = (runId: string): void => {
+    deliverySinks.delete(runId);
+    launchContexts.delete(runId);
+    childSenders.delete(runId);
+  };
   let ticker: ReturnType<typeof setInterval> | undefined;
   /**
    * plan-mode 声明接管可见面后，本扩展只广播那段文字，不再写自己的 footer 段，
@@ -655,6 +670,14 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return;
     }
     if (action.kind === "retry") {
+      const parentLaunch =
+        action.parentRunId === undefined
+          ? undefined
+          : launchContexts.get(action.parentRunId);
+      const parentSink =
+        action.parentRunId === undefined
+          ? undefined
+          : childSenders.get(action.parentRunId);
       void runTask({
         agent: action.agent,
         task: action.task,
@@ -672,6 +695,15 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         ...(action.parentHasMcp === undefined
           ? {}
           : { parentHasMcp: action.parentHasMcp }),
+        ...(parentLaunch === undefined
+          ? {}
+          : {
+              parentModel: parentLaunch.parentModel,
+              parentThinking: parentLaunch.parentThinking,
+              cwd: parentLaunch.cwd,
+              modelRegistry: parentLaunch.modelRegistry,
+            }),
+        ...(parentSink === undefined ? {} : { deliverySink: parentSink }),
       }).catch((error: unknown) =>
         log.warn("rpc retry rejected", {
           runId: action.runId,
@@ -900,7 +932,8 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     if (!run) return;
 
     const ctx = liveContext();
-    const cwd = ctx?.cwd ?? process.cwd();
+    const launchContext = launchContexts.get(runId);
+    const cwd = launchContext?.cwd ?? ctx?.cwd ?? process.cwd();
     const { profiles } = await loadProfiles(cwd);
     const profile =
       findProfile(profiles, run.agent) ?? findProfile(profiles, "general");
@@ -916,11 +949,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       recordRun(runId, "failed");
       refreshWidget();
       deliver(runId);
+      clearRunResources(runId);
       return;
     }
 
     const parentTools = run.parentTools ?? readParentTools();
-    const parentHasMcp = run.parentCapabilities?.network ?? readParentMcp();
+    const parentHasMcp =
+      run.parentMcp ?? run.parentCapabilities?.network ?? readParentMcp();
     const capabilities = resolveCapabilities(
       profile,
       parentTools,
@@ -945,21 +980,24 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       cwd,
     });
 
+    const modelRegistry = launchContext?.modelRegistry ?? ctx?.modelRegistry;
+    const parentModel = launchContext?.parentModel ?? ctx?.model;
+    const parentThinking = launchContext?.parentThinking ?? ctx?.thinkingLevel;
     let session: AgentSession;
     try {
       const boot = await bootChildSession({
         profile,
         cwd,
-        parentModel: ctx?.model,
-        parentThinking: ctx?.thinkingLevel,
+        parentModel,
+        parentThinking,
         capabilities,
         tools: effectiveTools,
         ...(nestedFactory === undefined
           ? {}
           : { extraExtensionFactories: [nestedFactory] }),
-        modelRegistry: ctx?.modelRegistry,
+        modelRegistry,
         resolveProviderConfig: (provider) =>
-          ctx?.modelRegistry?.getRegisteredProviderConfig?.(provider),
+          modelRegistry?.getRegisteredProviderConfig?.(provider),
       });
       session = boot.session;
       if (boot.modelWarning) {
@@ -977,6 +1015,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       recordRun(runId, "failed");
       refreshWidget();
       deliver(runId);
+      clearRunResources(runId);
       return;
     }
 
@@ -1036,7 +1075,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       disposeChild(session);
       refreshWidget();
       deliver(runId);
-      deliverySinks.delete(runId);
+      for (const child of state.runs) {
+        if (child.parentRunId === runId && !isTerminal(child.status)) {
+          stopRun(child.runId, { notify: false });
+          clearRunResources(child.runId);
+        }
+      }
+      clearRunResources(runId);
       pump();
     }
   };
@@ -1067,14 +1112,17 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     depth?: number;
     parentTools?: readonly string[];
     parentHasMcp?: boolean;
-    parentModel?: { provider?: string; id?: string };
-    parentThinking?: string;
+    parentModel?: ExtensionToolContext["model"];
+    parentThinking?: ExtensionToolContext["thinkingLevel"];
     cwd?: string;
+    context?: ExtensionToolContext;
+    modelRegistry?: ExtensionToolContext["modelRegistry"];
     deliverySink?: SendMessageSink;
     /** 拿到 runId 的时机早于 run 结束，foreground 调用靠它绑定 onUpdate。 */
     onRunId?: (runId: string) => void;
   }): Promise<RunOutcome> => {
-    const cwd = input.cwd ?? lastContext?.cwd ?? process.cwd();
+    const context = input.context ?? lastContext;
+    const cwd = input.cwd ?? context?.cwd ?? process.cwd();
     const { profiles } = await loadProfiles(cwd);
     const name = input.agent?.trim() || "general";
     const profile = findProfile(profiles, name);
@@ -1106,11 +1154,18 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
     const parentPermissions = permissionsOfTools(parentTools, parentHasMcp);
     const permissions = permissionsOfTools(effectiveTools, capabilities.mcp);
-    const parentModel = input.parentModel ?? lastContext?.model;
-    const parentThinking = input.parentThinking ?? lastContext?.thinkingLevel;
+    const parentModel = input.parentModel ?? context?.model;
+    const parentThinking = input.parentThinking ?? context?.thinkingLevel;
+    const modelRegistry = input.modelRegistry ?? context?.modelRegistry;
     const model = profile.model ?? modelRefOf(parentModel);
     const thinking = profile.thinking ?? parentThinking;
     const runId = input.runId ?? randomUUID().slice(0, 8);
+    launchContexts.set(runId, {
+      cwd,
+      ...(parentModel === undefined ? {} : { parentModel }),
+      ...(parentThinking === undefined ? {} : { parentThinking }),
+      ...(modelRegistry === undefined ? {} : { modelRegistry }),
+    });
     if (input.deliverySink) deliverySinks.set(runId, input.deliverySink);
     const admitted = admit(
       state,
@@ -1124,6 +1179,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         scope: permissions.scope,
         capabilities: permissions.capabilities,
         parentTools,
+        parentMcp: parentHasMcp,
         parentScope: parentPermissions.scope,
         parentCapabilities: parentPermissions.capabilities,
         ...(model === undefined ? {} : { model }),
@@ -1193,6 +1249,9 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     depth: number,
   ): ExtensionFactory {
     return (childPi: ExtensionAPI): void => {
+      const sender: SendMessageSink = (message, options) =>
+        childPi.sendMessage(message, options);
+      childSenders.set(parentRunId, sender);
       const childTools = (): string[] => {
         try {
           return [...childPi.getActiveTools()];
@@ -1335,8 +1394,8 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
                   parentModel: ctx.model,
                   parentThinking: ctx.thinkingLevel,
                   cwd: ctx.cwd,
-                  deliverySink: (message, options) =>
-                    childPi.sendMessage(message, options),
+                  context: ctx,
+                  deliverySink: sender,
                   onRunId: (runId) => {
                     startedRunId = runId;
                     if (onUpdate && !background)
@@ -1507,6 +1566,15 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     runId: string,
     options: { notify?: boolean } = {},
   ): string => {
+    const initial = findRun(state, runId);
+    if (!initial) return "";
+
+    for (const child of state.runs) {
+      if (child.parentRunId === runId && !isTerminal(child.status)) {
+        stopRun(child.runId, { notify: false });
+        clearRunResources(child.runId);
+      }
+    }
     const run = findRun(state, runId);
     if (!run) return "";
 
@@ -1516,14 +1584,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return run.resultText ?? "";
     }
 
-    for (const child of state.runs) {
-      if (child.parentRunId === runId && !isTerminal(child.status)) {
-        stopRun(child.runId, options);
-      }
-    }
-    const current = findRun(state, runId);
-    if (!current || isTerminal(current.status))
-      return current?.resultText ?? "";
+    const current = run;
 
     const session = sessions.get(runId);
     const findings = session
@@ -1539,7 +1600,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     state = stop(state, runId, maxConcurrent, Date.now(), findings);
     refreshWidget();
     if (publishSettled(runId) && options.notify !== false) sendResult(runId);
-    deliverySinks.delete(runId);
+    clearRunResources(runId);
     pump();
     return findings;
   };
@@ -1888,6 +1949,8 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     stopTicker();
     liveUpdates.clear();
     deliverySinks.clear();
+    launchContexts.clear();
+    childSenders.clear();
     delivered.clear();
     awaited.clear();
     injected.clear();
@@ -1901,6 +1964,8 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     stopTicker();
     liveUpdates.clear();
     deliverySinks.clear();
+    launchContexts.clear();
+    childSenders.clear();
     // 会话没了，run 就是停了；先落成 stopped 再唤醒，等待方拿到的结论和以前一致。
     for (const run of activeRuns(state)) {
       recordRun(run.runId, "stopped");

@@ -965,6 +965,21 @@ describe("capability inheritance", () => {
     expect(capabilityFactories(options)).toHaveLength(1);
   });
 
+  it("does not treat network permission as parent MCP availability", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "subagent-caps-"));
+    tempDirs.push(cwd);
+    writeAgent(cwd, "explore", "---\nname: explore\nmcp: inherit\n---\nbody\n");
+
+    const { pi, tools } = makePi();
+    pi.getActiveTools.mockReturnValue(["read", "mcp__svc__search"]);
+    pi.getAllTools.mockReturnValue([{ name: "read" }]);
+    registerSubagent(pi as never);
+
+    const options = await runOnce(tools, cwd);
+
+    expect(capabilityFactories(options)).toEqual([]);
+  });
+
   it("reports the resolved capabilities in doctor", async () => {
     const { pi } = makePi();
     pi.getActiveTools.mockReturnValue(["codemode", "read"]);
@@ -1824,7 +1839,11 @@ describe("run metadata and nested delegation", () => {
       { action: "run", task: "nested task", background: true },
       undefined,
       undefined,
-      makeCtx({ cwd: "/repo" }),
+      makeCtx({
+        cwd: "/child-repo",
+        model: { provider: "p1", id: "child-model" },
+        thinkingLevel: "low",
+      }),
     );
     expect(nested.structuredContent.status).toBeNull();
     const nestedRunId = nested.structuredContent.runId as string;
@@ -1838,6 +1857,207 @@ describe("run metadata and nested delegation", () => {
       .readState()
       .runs.find((item) => item.runId === nestedRunId);
     expect(nestedRun?.depth).toBe(1);
+    expect(nestedRun?.model).toBe("p1/child-model");
+    expect(nestedRun?.thinking).toBe("low");
+    await vi.waitFor(() =>
+      expect(vi.mocked(createAgentSession)).toHaveBeenCalledTimes(2),
+    );
+    const booted = vi.mocked(createAgentSession).mock.calls[1]?.[0] as
+      | {
+          cwd?: string;
+          model?: { provider?: string; id?: string };
+          thinkingLevel?: string;
+        }
+      | undefined;
+    expect(booted?.cwd).toBe("/child-repo");
+    expect(booted?.model).toMatchObject({ provider: "p1", id: "child-model" });
+    expect(booted?.thinkingLevel).toBe("low");
     release();
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((item) => item.runId === parentRunId)
+          ?.status,
+      ).toBe("done"),
+    );
+  });
+
+  it("stops active nested children when the parent run settles", async () => {
+    let releaseParent: () => void = () => undefined;
+    const parentGate = new Promise<void>((resolve) => {
+      releaseParent = resolve;
+    });
+    let boot = 0;
+    const parentSession = makeSession("done");
+    parentSession.prompt = vi.fn(async () => {
+      await parentGate;
+      parentSession.messages.push({
+        role: "assistant",
+        content: [{ type: "text", text: "parent done" }],
+      });
+    });
+    const childSession = makeSession("unreachable", { hang: true });
+    vi.mocked(createAgentSession).mockImplementation((async () => {
+      boot += 1;
+      return { session: boot === 1 ? parentSession : childSession };
+    }) as never);
+    const { pi, tools } = makePi();
+    const runtime = registerSubagent(pi as never);
+    const started = await call(
+      tools[0],
+      {
+        action: "run",
+        agent: "general",
+        task: "parent task",
+        background: true,
+      },
+      makeCtx(),
+    );
+    await vi.waitFor(() =>
+      expect(vi.mocked(createAgentSession)).toHaveBeenCalledTimes(1),
+    );
+    const parentRunId = started.structuredContent.runId as string;
+    await vi.waitFor(() => expect(loaderOptions.length).toBeGreaterThan(0));
+    const nestedFactory = loaderOptions
+      .at(-1)
+      .extensionFactories.find(
+        (entry: unknown) => typeof entry === "function",
+      ) as ((childPi: any) => void) | undefined;
+    const childTools: any[] = [];
+    const childPi = {
+      registerTool: vi.fn((tool: any) => childTools.push(tool)),
+      getActiveTools: vi.fn(() => ["read", "bash"]),
+      getAllTools: vi.fn(() => [{ name: "read" }]),
+      sendMessage: vi.fn(),
+    };
+    nestedFactory?.(childPi);
+    const nestedTool = childTools.find((tool) => tool.name === "subagent");
+    const nested = await nestedTool.execute(
+      "nested-1",
+      { action: "run", task: "child task", background: true },
+      undefined,
+      undefined,
+      makeCtx(),
+    );
+    const nestedId = nested.structuredContent.runId as string;
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.some((run) => run.runId === nestedId),
+      ).toBe(true),
+    );
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((run) => run.runId === nestedId)?.status,
+      ).toBe("running"),
+    );
+    releaseParent();
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((run) => run.runId === parentRunId)
+          ?.status,
+      ).toBe("done"),
+    );
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((run) => run.runId === nestedId)?.status,
+      ).toBe("stopped"),
+    );
+  });
+
+  it("delivers a retried nested run back to the spawning child session", async () => {
+    let releaseParent: () => void = () => undefined;
+    const parentGate = new Promise<void>((resolve) => {
+      releaseParent = resolve;
+    });
+    const parentSession = makeSession("done");
+    parentSession.prompt = vi.fn(async () => {
+      await parentGate;
+      parentSession.messages.push({
+        role: "assistant",
+        content: [{ type: "text", text: "parent done" }],
+      });
+    });
+    let boot = 0;
+    vi.mocked(createAgentSession).mockImplementation((async () => {
+      boot += 1;
+      if (boot === 1) return { session: parentSession };
+      if (boot === 2) throw new Error("nested boom");
+      return { session: makeSession("nested retry ok") };
+    }) as never);
+    const { pi, tools } = makePi();
+    const runtime = registerSubagent(pi as never);
+    const started = await call(
+      tools[0],
+      {
+        action: "run",
+        agent: "general",
+        task: "parent task",
+        background: true,
+      },
+      makeCtx(),
+    );
+    const parentId = started.structuredContent.runId as string;
+    await vi.waitFor(() =>
+      expect(vi.mocked(createAgentSession)).toHaveBeenCalledTimes(1),
+    );
+    const nestedFactory = loaderOptions
+      .at(-1)
+      .extensionFactories.find(
+        (entry: unknown) => typeof entry === "function",
+      ) as ((childPi: any) => void) | undefined;
+    const childTools: any[] = [];
+    const childPi = {
+      registerTool: vi.fn((tool: any) => childTools.push(tool)),
+      getActiveTools: vi.fn(() => ["read", "bash"]),
+      getAllTools: vi.fn(() => [{ name: "read" }]),
+      sendMessage: vi.fn(),
+    };
+    nestedFactory?.(childPi);
+    const nestedTool = childTools.find((tool) => tool.name === "subagent");
+    const nested = await nestedTool.execute(
+      "nested-1",
+      { action: "run", task: "nested first", background: true },
+      undefined,
+      undefined,
+      makeCtx(),
+    );
+    const nestedId = nested.structuredContent.runId as string;
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((run) => run.runId === nestedId)?.status,
+      ).toBe("failed"),
+    );
+    childPi.sendMessage.mockClear();
+    pi.events.emit.mockClear();
+    const handler = pi.events.on.mock.calls[0][1] as (raw: unknown) => void;
+    handler({
+      version: 1,
+      id: "retry-nested",
+      method: "retry",
+      params: { runId: nestedId },
+    });
+    const reply = pi.events.emit.mock.calls.find(
+      ([channel]) => channel === "subagent:rpc:reply:retry-nested",
+    )?.[1] as { ok: boolean; result?: { runId?: string } } | undefined;
+    expect(reply?.ok).toBe(true);
+    const retryId = reply?.result?.runId;
+    expect(retryId).toBeTypeOf("string");
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((run) => run.runId === retryId)?.status,
+      ).toBe("done"),
+    );
+    await vi.waitFor(() => expect(childPi.sendMessage).toHaveBeenCalled());
+    expect(
+      childPi.sendMessage.mock.calls.some(([message]) =>
+        JSON.stringify(message).includes("nested retry ok"),
+      ),
+    ).toBe(true);
+    expect(pi.sendMessage).not.toHaveBeenCalled();
+    releaseParent();
+    await vi.waitFor(() =>
+      expect(
+        runtime.readState().runs.find((run) => run.runId === parentId)?.status,
+      ).toBe("done"),
+    );
   });
 });

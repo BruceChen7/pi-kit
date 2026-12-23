@@ -1624,6 +1624,61 @@ describe("tool transcript detail", () => {
     });
   });
 
+  it("does not merge events across different toolCallIds", () => {
+    let state = admit(createState(), request("a1"), 4, 1000).state;
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_start",
+          toolCallId: "c1",
+          toolName: "read",
+          args: { path: "a.ts" },
+        },
+        10,
+      ),
+    );
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_start",
+          toolCallId: "c2",
+          toolName: "read",
+          args: { path: "b.ts" },
+        },
+        11,
+      ),
+    );
+    state = appendTranscript(
+      state,
+      "a1",
+      transcriptLineOf(
+        {
+          type: "tool_execution_end",
+          toolCallId: "c1",
+          toolName: "read",
+          result: { content: [{ type: "text", text: "A" }] },
+          isError: false,
+        },
+        20,
+      ),
+    );
+    const transcript = runOf(state, "a1").transcript;
+    expect(transcript).toHaveLength(2);
+    expect(transcript[0]).toMatchObject({
+      toolCallId: "c1",
+      status: "done",
+      output: "A",
+    });
+    expect(transcript[1]).toMatchObject({
+      toolCallId: "c2",
+      status: "running",
+    });
+  });
+
   it("updates a running tool line from partial output", () => {
     let state = admit(createState(), request("a1"), 4, 1000).state;
     state = appendTranscript(

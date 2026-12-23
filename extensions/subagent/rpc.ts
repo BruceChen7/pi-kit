@@ -364,9 +364,11 @@ export function handleRpc(
           ...(run.parentTools === undefined
             ? {}
             : { parentTools: [...run.parentTools] }),
-          ...(run.parentCapabilities?.network === undefined
+          ...((run.parentMcp ?? run.parentCapabilities?.network) === undefined
             ? {}
-            : { parentHasMcp: run.parentCapabilities.network }),
+            : {
+                parentHasMcp: run.parentMcp ?? run.parentCapabilities?.network,
+              }),
         },
       };
     }

@@ -16,6 +16,7 @@ import type {
   AgentToolResult,
   AgentToolUpdateCallback,
   ExtensionAPI,
+  ExtensionFactory,
   ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -54,6 +55,7 @@ import {
   activeRuns,
   admit,
   appendTranscript,
+  clampToolsToParent,
   collectWaitResult,
   createState,
   DEFAULT_MAX_CONCURRENT,
@@ -65,6 +67,8 @@ import {
   findRun,
   formatElapsed,
   isTerminal,
+  type LooseAgentEvent,
+  permissionsOfTools,
   progressLine,
   type RunStatus,
   recentTranscriptLines,
@@ -102,6 +106,8 @@ import {
   RPC_REQUEST_CHANNEL,
   type RpcAction,
   rpcReplyChannel,
+  rpcRunStatus,
+  rpcRunSummary,
 } from "./rpc.ts";
 import {
   bootChildSession,
@@ -120,8 +126,22 @@ const STATUS_KEY = "subagent";
 const TICK_MS = 2_000;
 /** `wait` 的默认上限：工具描述里的 timeoutMs 默认值写着 300000，两边同值。 */
 const DEFAULT_WAIT_MS = 5 * 60_000;
+/** 嵌套委派的最大深度；防止一个 agent 递归无限 spawn。 */
+const MAX_SUBAGENT_DEPTH = 3;
 const log = createLogger("subagent", { stderr: null });
 
+const modelRefOf = (
+  model: { provider?: string; id?: string } | undefined,
+): string | undefined => {
+  if (!model?.id) return undefined;
+  return model.provider ? `${model.provider}/${model.id}` : model.id;
+};
+
+/**
+ * 主工具只管生命周期（起、看、停）。`wait` 单独成一个工具、只给模型直调；
+ * `doctor` 退回 `/subagent doctor` 命令 —— 诊断跟"跑 agent"不是一回事
+ * （ADR-0002 D2/D3）。
+ */
 type SubagentAction = "run" | "list" | "status" | "stop";
 
 const SUBAGENT_ACTIONS: readonly SubagentAction[] = [
@@ -241,6 +261,12 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   const injected = new Set<string>();
   /** foreground 调用的 onUpdate：键是 runId，调用返回后立刻移除。 */
   const liveUpdates = new Map<string, AgentToolUpdateCallback>();
+  type SendMessageSink = (
+    message: Parameters<typeof pi.sendMessage>[0],
+    options?: Parameters<typeof pi.sendMessage>[1],
+  ) => void;
+  /** 嵌套 run 的结果要回到派生它的子会话，而不是这个扩展所在的父会话。 */
+  const deliverySinks = new Map<string, SendMessageSink>();
   let ticker: ReturnType<typeof setInterval> | undefined;
   /**
    * plan-mode 声明接管可见面后，本扩展只广播那段文字，不再写自己的 footer 段，
@@ -563,17 +589,16 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return;
     }
     const body = delivery.body;
-
+    const message = {
+      customType: "subagent:result",
+      content: [{ type: "text" as const, text: `${header}\n\n${body}` }],
+      display: false,
+      details: { runId: run.runId, agent: run.agent, status: run.status },
+    };
     try {
-      pi.sendMessage(
-        {
-          customType: "subagent:result",
-          content: [{ type: "text", text: `${header}\n\n${body}` }],
-          display: false,
-          details: { runId: run.runId, agent: run.agent, status: run.status },
-        },
-        { triggerTurn: true },
-      );
+      const sink = deliverySinks.get(runId);
+      if (sink) sink(message, { triggerTurn: true });
+      else pi.sendMessage(message, { triggerTurn: true });
       injected.add(runId);
     } catch (error) {
       log.error("result delivery failed", {
@@ -629,6 +654,32 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       stopRun(action.runId);
       return;
     }
+    if (action.kind === "retry") {
+      void runTask({
+        agent: action.agent,
+        task: action.task,
+        ...(action.title === undefined ? {} : { title: action.title }),
+        background: action.background,
+        runId: action.newRunId,
+        retryOf: action.runId,
+        ...(action.parentRunId === undefined
+          ? {}
+          : { parentRunId: action.parentRunId }),
+        ...(action.depth === undefined ? {} : { depth: action.depth }),
+        ...(action.parentTools === undefined
+          ? {}
+          : { parentTools: action.parentTools }),
+        ...(action.parentHasMcp === undefined
+          ? {}
+          : { parentHasMcp: action.parentHasMcp }),
+      }).catch((error: unknown) =>
+        log.warn("rpc retry rejected", {
+          runId: action.runId,
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      );
+      return;
+    }
     void steer(action.runId, action.text).catch((error: unknown) =>
       log.warn("rpc steer failed", {
         runId: action.runId,
@@ -656,7 +707,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return;
     }
 
-    const outcome = handleRpc(state, parsed.request);
+    const outcome = handleRpc(
+      state,
+      parsed.request,
+      parsed.request.method === "retry"
+        ? { newRunId: randomUUID().slice(0, 8) }
+        : undefined,
+    );
     log.debug("rpc handled", {
       method: parsed.request.method,
       ok: outcome.reply.ok,
@@ -669,30 +726,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     if (outcome.action) applyRpcAction(outcome.action);
   };
 
-  /**
-   * 跟随父会话：codemode 看父会话有没有激活它，MCP 看父会话有没有连上服务器。
-   * profile 的 `codemode:` / `mcp: none` 可以显式覆盖。
-   */
-  /**
-   * codemode 跟随父会话；MCP 默认不给子会话，profile 写 `mcp: inherit` 才跟随。
-   */
-  const resolveCapabilities = (profile: AgentProfile): ChildCapabilities => {
-    const parentCodemode = readParentCodemode();
-    // 只有真要继承时才去读父会话的 mcp__ 工具。
-    const mcp = profile.mcp === "inherit" && readParentMcp();
-    return {
-      // MCP 工具的默认 exposure 是 codemode，没有 codemode 就摸不到；子会话真的
-      // 连了服务器才需要它，否则 codemode 只跟父会话自己的激活状态走。
-      codemode: profile.codemode ?? (parentCodemode || mcp),
-      mcp,
-    };
-  };
-
-  const readParentCodemode = (): boolean => {
+  const readParentTools = (): string[] => {
     try {
-      return pi.getActiveTools().includes("codemode");
+      return [...pi.getActiveTools()];
     } catch {
-      return false;
+      return [];
     }
   };
 
@@ -722,6 +760,28 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
   };
 
+  /**
+   * codemode 跟随父会话；MCP 默认不给子会话，profile 写 `mcp: inherit` 才跟随。
+   * 嵌套委派时传入派生者的真实工具表，而不是读本扩展所在父会话的那一份。
+   */
+  const resolveCapabilities = (
+    profile: AgentProfile,
+    parentTools: readonly string[] = readParentTools(),
+    parentMcp: boolean = readParentMcp(),
+  ): ChildCapabilities => {
+    const mcp = profile.mcp === "inherit" && parentMcp;
+    return {
+      // MCP 工具的默认 exposure 是 codemode，没有 codemode 就摸不到；子会话真的
+      // 连了服务器才需要它，否则 codemode 只跟父会话自己的激活状态走。
+      codemode: profile.codemode ?? (parentTools.includes("codemode") || mcp),
+      mcp,
+    };
+  };
+
+  /**
+   * 恢复只到"重跑或放弃"：`SessionManager.inMemory` 意味着子会话内容随进程没了，
+   * 假装续跑只会骗人。所以这里只把上次没结算的 run 报出来（ADR-0002 D4）。
+   */
   const reportUnsettledRuns = (ctx: {
     hasUI?: boolean;
     ui?: {
@@ -859,16 +919,29 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return;
     }
 
-    const capabilities = resolveCapabilities(profile);
+    const parentTools = run.parentTools ?? readParentTools();
+    const parentHasMcp = run.parentCapabilities?.network ?? readParentMcp();
+    const capabilities = resolveCapabilities(
+      profile,
+      parentTools,
+      parentHasMcp,
+    );
+    const depth = run.depth ?? 0;
+    const effectiveTools = run.tools ?? profile.tools;
+    const nestedFactory =
+      depth < MAX_SUBAGENT_DEPTH
+        ? createNestedExtension(runId, depth)
+        : undefined;
 
     log.info("boot child", {
       runId,
       agent: profile.name,
-      tools: profile.tools,
-      model: profile.model ?? "(inherit)",
-      thinking: profile.thinking ?? "(inherit)",
+      tools: effectiveTools,
+      model: run.model ?? profile.model ?? "(inherit)",
+      thinking: run.thinking ?? profile.thinking ?? "(inherit)",
       codemode: capabilities.codemode,
       mcp: capabilities.mcp,
+      depth,
       cwd,
     });
 
@@ -880,6 +953,10 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         parentModel: ctx?.model,
         parentThinking: ctx?.thinkingLevel,
         capabilities,
+        tools: effectiveTools,
+        ...(nestedFactory === undefined
+          ? {}
+          : { extraExtensionFactories: [nestedFactory] }),
         modelRegistry: ctx?.modelRegistry,
         resolveProviderConfig: (provider) =>
           ctx?.modelRegistry?.getRegisteredProviderConfig?.(provider),
@@ -905,7 +982,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
     sessions.set(runId, session);
     session.subscribe((event) => {
-      const line = eventToTranscriptLine(event, Date.now());
+      const line = eventToTranscriptLine(event as LooseAgentEvent, Date.now());
       if (!line) return;
       state = appendTranscript(state, runId, line);
       if (line.role === "tool") {
@@ -959,6 +1036,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       disposeChild(session);
       refreshWidget();
       deliver(runId);
+      deliverySinks.delete(runId);
       pump();
     }
   };
@@ -983,10 +1061,20 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     task: string;
     title?: string;
     background: boolean;
+    runId?: string;
+    retryOf?: string;
+    parentRunId?: string;
+    depth?: number;
+    parentTools?: readonly string[];
+    parentHasMcp?: boolean;
+    parentModel?: { provider?: string; id?: string };
+    parentThinking?: string;
+    cwd?: string;
+    deliverySink?: SendMessageSink;
     /** 拿到 runId 的时机早于 run 结束，foreground 调用靠它绑定 onUpdate。 */
     onRunId?: (runId: string) => void;
   }): Promise<RunOutcome> => {
-    const cwd = lastContext?.cwd ?? process.cwd();
+    const cwd = input.cwd ?? lastContext?.cwd ?? process.cwd();
     const { profiles } = await loadProfiles(cwd);
     const name = input.agent?.trim() || "general";
     const profile = findProfile(profiles, name);
@@ -998,7 +1086,32 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       );
     }
 
-    const runId = randomUUID().slice(0, 8);
+    const parentTools =
+      input.parentTools === undefined
+        ? readParentTools()
+        : [...input.parentTools];
+    const parentHasMcp = input.parentHasMcp ?? readParentMcp();
+    const capabilities = resolveCapabilities(
+      profile,
+      parentTools,
+      parentHasMcp,
+    );
+    const depth = input.depth ?? 0;
+    const effectiveTools = clampToolsToParent(profile.tools, parentTools);
+    if (depth < MAX_SUBAGENT_DEPTH) {
+      for (const nestedTool of ["subagent", "subagent_wait"]) {
+        if (!effectiveTools.includes(nestedTool))
+          effectiveTools.push(nestedTool);
+      }
+    }
+    const parentPermissions = permissionsOfTools(parentTools, parentHasMcp);
+    const permissions = permissionsOfTools(effectiveTools, capabilities.mcp);
+    const parentModel = input.parentModel ?? lastContext?.model;
+    const parentThinking = input.parentThinking ?? lastContext?.thinkingLevel;
+    const model = profile.model ?? modelRefOf(parentModel);
+    const thinking = profile.thinking ?? parentThinking;
+    const runId = input.runId ?? randomUUID().slice(0, 8);
+    if (input.deliverySink) deliverySinks.set(runId, input.deliverySink);
     const admitted = admit(
       state,
       {
@@ -1007,6 +1120,19 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         task: input.task,
         title: input.title,
         background: input.background,
+        tools: effectiveTools,
+        scope: permissions.scope,
+        capabilities: permissions.capabilities,
+        parentTools,
+        parentScope: parentPermissions.scope,
+        parentCapabilities: parentPermissions.capabilities,
+        ...(model === undefined ? {} : { model }),
+        ...(thinking === undefined ? {} : { thinking }),
+        ...(input.parentRunId === undefined
+          ? {}
+          : { parentRunId: input.parentRunId }),
+        ...(input.retryOf === undefined ? {} : { retryOf: input.retryOf }),
+        depth,
       },
       maxConcurrent,
       Date.now(),
@@ -1058,6 +1184,303 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     };
   };
 
+  /**
+   * 子会话里注册的嵌套委派工具：和主工具同一套 RPC/状态机，只是把
+   * `parentRunId` 挂到派生它的 run 上，结果通过 childPi 送回那个子会话。
+   */
+  function createNestedExtension(
+    parentRunId: string,
+    depth: number,
+  ): ExtensionFactory {
+    return (childPi: ExtensionAPI): void => {
+      const childTools = (): string[] => {
+        try {
+          return [...childPi.getActiveTools()];
+        } catch {
+          return [];
+        }
+      };
+      const childHasMcp = (): boolean => {
+        try {
+          return childPi
+            .getAllTools()
+            .some((tool) => tool.name.startsWith("mcp__"));
+        } catch {
+          return false;
+        }
+      };
+      const owns = (runId: string): boolean => {
+        let current = findRun(state, runId);
+        const seen = new Set<string>();
+        while (
+          current !== undefined &&
+          current.parentRunId !== undefined &&
+          !seen.has(current.runId)
+        ) {
+          if (current.parentRunId === parentRunId) return true;
+          seen.add(current.runId);
+          current = findRun(state, current.parentRunId);
+        }
+        return false;
+      };
+      const ownedRuns = (activeOnly: boolean) =>
+        state.runs.filter(
+          (run) => owns(run.runId) && (!activeOnly || !isTerminal(run.status)),
+        );
+
+      const parameters = Type.Object({
+        action: Type.Optional(
+          StringEnum(SUBAGENT_ACTIONS, {
+            description: "run (default) | list | status | stop",
+          }),
+        ),
+        agent: Type.Optional(
+          Type.String({
+            description:
+              "Agent profile name: general (all tools), explore (read-only), reviewer (read-only). Default: general.",
+          }),
+        ),
+        task: Type.Optional(
+          Type.String({ description: "Self-contained task for the child." }),
+        ),
+        background: Type.Optional(
+          Type.Boolean({
+            description: "Run in the background. Default: true.",
+          }),
+        ),
+        runId: Type.Optional(
+          Type.String({ description: "Run id, for status and stop." }),
+        ),
+      });
+
+      childPi.registerTool({
+        name: "subagent",
+        label: "Subagent",
+        description:
+          "Delegate work to a nested child agent with its own isolated context. Actions: run (default) | list | status | stop.",
+        parameters,
+        execute: async (
+          _toolCallId,
+          params,
+          _signal,
+          onUpdate,
+          ctx,
+        ): Promise<AgentToolResult<StructuredPayload>> => {
+          const action = parseAction(params.action);
+          switch (action) {
+            case "list": {
+              const live = ownedRuns(false);
+              const text =
+                live.length === 0
+                  ? "no nested subagent runs"
+                  : live
+                      .map(
+                        (run) =>
+                          `${run.runId} ${run.agent} ${run.status}${run.step ? ` · ${run.step}` : ""}`,
+                      )
+                      .join("\n");
+              return structuredResult(text, {
+                action,
+                runs: live.map((run) => rpcRunSummary(run)),
+                receipt: observeRuns(live),
+              });
+            }
+
+            case "status": {
+              const runId = params.runId?.trim();
+              if (!runId) throw new Error("status requires runId");
+              if (!owns(runId)) throw new Error(`unknown run "${runId}"`);
+              const run = findRun(state, runId);
+              if (!run) throw new Error(`unknown run "${runId}"`);
+              return structuredResult(
+                `${run.runId} ${run.agent} ${run.status}${run.resultText ? `\n${run.resultText}` : ""}`,
+                { action, ...rpcRunStatus(run), receipt: observeRuns([run]) },
+              );
+            }
+
+            case "stop": {
+              const runId = params.runId?.trim();
+              if (!runId) throw new Error("stop requires runId");
+              if (!owns(runId)) throw new Error(`unknown run "${runId}"`);
+              const findings = stopRun(runId, { notify: false });
+              const run = findRun(state, runId);
+              const head = `stopped ${runId} (${run?.status ?? "unknown"})`;
+              return structuredResult(
+                findings ? `${head}\n\n${findings}` : head,
+                {
+                  action,
+                  runId,
+                  status: run?.status ?? null,
+                  findings,
+                  receipt: observeRuns(run === undefined ? [] : [run]),
+                },
+              );
+            }
+
+            case "run": {
+              const task = params.task?.trim();
+              if (!task) throw new Error("run requires task");
+              const background = params.background ?? true;
+              let startedRunId: string | undefined;
+              let outcome: RunOutcome;
+              try {
+                outcome = await runTask({
+                  agent: params.agent,
+                  task,
+                  background,
+                  parentRunId,
+                  depth: depth + 1,
+                  parentTools: childTools(),
+                  parentHasMcp: childHasMcp(),
+                  parentModel: ctx.model,
+                  parentThinking: ctx.thinkingLevel,
+                  cwd: ctx.cwd,
+                  deliverySink: (message, options) =>
+                    childPi.sendMessage(message, options),
+                  onRunId: (runId) => {
+                    startedRunId = runId;
+                    if (onUpdate && !background)
+                      liveUpdates.set(runId, onUpdate);
+                  },
+                });
+              } finally {
+                if (startedRunId) liveUpdates.delete(startedRunId);
+              }
+
+              if (outcome.kind === "settled" && outcome.status === "failed") {
+                throw new Error(
+                  outcome.text || `subagent ${outcome.runId} failed`,
+                );
+              }
+
+              if (outcome.kind === "detached") {
+                return structuredResult(
+                  `subagent ${outcome.agent} (${outcome.runId}) still running after ${formatElapsed(outcome.elapsedMs)}; moved to the background.`,
+                  {
+                    action,
+                    runId: outcome.runId,
+                    agent: outcome.agent,
+                    status: null,
+                    detached: true,
+                    elapsedMs: outcome.elapsedMs,
+                    step: outcome.step,
+                    resultText: "",
+                    receipt: observeRuns(
+                      [findRun(state, outcome.runId)].flatMap((run) =>
+                        run === undefined ? [] : [run],
+                      ),
+                    ),
+                  },
+                );
+              }
+
+              const text =
+                outcome.kind !== "settled"
+                  ? `subagent ${outcome.agent} (${outcome.runId}) started in the background`
+                  : outcome.status === "intermediate"
+                    ? `subagent ${outcome.agent} (${outcome.runId}) stopped with an intermediate answer, which is not a result.\n\n${outcome.text.trim()}`
+                    : outcome.text.trim() ||
+                      `subagent ${outcome.agent} (${outcome.runId}) ${outcome.status}`;
+
+              return structuredResult(text, {
+                action,
+                runId: outcome.runId,
+                agent: outcome.agent,
+                status: outcome.kind === "settled" ? outcome.status : null,
+                resultText: outcome.kind === "settled" ? outcome.text : "",
+                receipt: observeRuns(
+                  [findRun(state, outcome.runId)].flatMap((run) =>
+                    run === undefined ? [] : [run],
+                  ),
+                ),
+              });
+            }
+
+            default: {
+              const unhandled: never = action;
+              throw new Error(`unhandled action ${String(unhandled)}`);
+            }
+          }
+        },
+      });
+
+      childPi.registerTool({
+        name: "subagent_wait",
+        label: "Wait for subagents",
+        description:
+          "Block until nested subagent runs settle (or the timeout passes), and return their results.",
+        exposure: "model-only",
+        parameters: Type.Object({
+          runIds: Type.Optional(
+            Type.Array(Type.String(), {
+              description:
+                "Run ids to wait for. Omit to wait for every active nested run.",
+            }),
+          ),
+          timeoutMs: Type.Optional(
+            Type.Number({
+              description: "How long wait blocks. Default 300000.",
+            }),
+          ),
+        }),
+        execute: async (
+          _toolCallId,
+          params,
+          signal,
+          onUpdate,
+          _ctx,
+        ): Promise<AgentToolResult<StructuredPayload>> => {
+          const requested = params.runIds?.length ? params.runIds : undefined;
+          const unknown = (requested ?? []).filter((runId) => !owns(runId));
+          if (unknown.length > 0) {
+            throw new Error(`unknown run "${unknown.join('", "')}"`);
+          }
+          const runIds =
+            requested === undefined
+              ? ownedRuns(true).map((run) => run.runId)
+              : [...new Set(requested)];
+          if (runIds.length === 0) {
+            return structuredResult("no subagent runs to wait for", {
+              action: "wait",
+              runs: [],
+              timedOut: false,
+              receipt: observeRuns([]),
+            });
+          }
+          for (const runId of runIds) {
+            awaited.add(runId);
+            if (onUpdate) liveUpdates.set(runId, onUpdate);
+          }
+          let timedOut: boolean;
+          try {
+            timedOut = await waitUntilSettled(runIds, {
+              timeoutMs: params.timeoutMs ?? DEFAULT_WAIT_MS,
+              signal,
+            });
+          } finally {
+            for (const runId of runIds) {
+              liveUpdates.delete(runId);
+              const run = findRun(state, runId);
+              if (!run || !isTerminal(run.status)) awaited.delete(runId);
+            }
+          }
+          const result = collectWaitResult(state, runIds, timedOut, Date.now());
+          return structuredResult(renderWaitResult(result), {
+            action: "wait",
+            runs: result.runs,
+            timedOut,
+            receipt: observeRuns(
+              runIds.flatMap((runId) => {
+                const run = findRun(state, runId);
+                return run === undefined ? [] : [run];
+              }),
+            ),
+          });
+        },
+      });
+    };
+  }
+
   const steer = async (runId: string, text: string): Promise<boolean> => {
     const run = findRun(state, runId);
     const session = sessions.get(runId);
@@ -1093,12 +1516,21 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return run.resultText ?? "";
     }
 
+    for (const child of state.runs) {
+      if (child.parentRunId === runId && !isTerminal(child.status)) {
+        stopRun(child.runId, options);
+      }
+    }
+    const current = findRun(state, runId);
+    if (!current || isTerminal(current.status))
+      return current?.resultText ?? "";
+
     const session = sessions.get(runId);
     const findings = session
       ? salvageFindings({
           messages: session.messages,
-          elapsedMs: Date.now() - run.startedAt,
-          step: run.step,
+          elapsedMs: Date.now() - current.startedAt,
+          step: current.step,
         })
       : "";
 
@@ -1107,6 +1539,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     state = stop(state, runId, maxConcurrent, Date.now(), findings);
     refreshWidget();
     if (publishSettled(runId) && options.notify !== false) sendResult(runId);
+    deliverySinks.delete(runId);
     pump();
     return findings;
   };
@@ -1454,6 +1887,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     state = stateFromLedger(ctx);
     stopTicker();
     liveUpdates.clear();
+    deliverySinks.clear();
     delivered.clear();
     awaited.clear();
     injected.clear();
@@ -1466,6 +1900,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   pi.on("session_shutdown", () => {
     stopTicker();
     liveUpdates.clear();
+    deliverySinks.clear();
     // 会话没了，run 就是停了；先落成 stopped 再唤醒，等待方拿到的结论和以前一致。
     for (const run of activeRuns(state)) {
       recordRun(run.runId, "stopped");

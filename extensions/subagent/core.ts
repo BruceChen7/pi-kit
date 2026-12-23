@@ -20,13 +20,48 @@ export type TerminalStatus = "done" | "failed" | "stopped" | "intermediate";
 
 export type TranscriptRole = "user" | "assistant" | "tool";
 
+export type TranscriptToolStatus = "running" | "done" | "error";
+
 export type TranscriptLine = {
   role: TranscriptRole;
   text: string;
   at: number;
+  toolCallId?: string;
+  toolName?: string;
+  target?: string;
+  status?: TranscriptToolStatus;
+  output?: string;
 };
 
-export type SubagentRun = {
+export type PermissionScope = "read-only" | "read-write";
+
+export type RunCapabilities = {
+  writeFiles: boolean;
+  execCommands: boolean;
+  network: boolean;
+};
+
+export type RunPermissions = {
+  scope: PermissionScope;
+  tools: string[];
+  capabilities: RunCapabilities;
+};
+
+export type RunMeta = {
+  tools?: string[];
+  scope?: PermissionScope;
+  capabilities?: RunCapabilities;
+  parentTools?: string[];
+  parentScope?: PermissionScope;
+  parentCapabilities?: RunCapabilities;
+  model?: string;
+  thinking?: string;
+  parentRunId?: string;
+  retryOf?: string;
+  depth?: number;
+};
+
+export type SubagentRun = RunMeta & {
   runId: string;
   agent: string;
   task: string;
@@ -60,7 +95,7 @@ export type WidgetOptions = {
   colorize?: Colorize;
 };
 
-export type AdmitRequest = {
+export type AdmitRequest = RunMeta & {
   runId: string;
   agent: string;
   task: string;
@@ -283,6 +318,27 @@ export function admit(
     lastEventAt: now,
     transcript: [],
     background: request.background,
+    ...(request.tools === undefined ? {} : { tools: [...request.tools] }),
+    ...(request.scope === undefined ? {} : { scope: request.scope }),
+    ...(request.capabilities === undefined
+      ? {}
+      : { capabilities: { ...request.capabilities } }),
+    ...(request.parentTools === undefined
+      ? {}
+      : { parentTools: [...request.parentTools] }),
+    ...(request.parentScope === undefined
+      ? {}
+      : { parentScope: request.parentScope }),
+    ...(request.parentCapabilities === undefined
+      ? {}
+      : { parentCapabilities: { ...request.parentCapabilities } }),
+    ...(request.model === undefined ? {} : { model: request.model }),
+    ...(request.thinking === undefined ? {} : { thinking: request.thinking }),
+    ...(request.parentRunId === undefined
+      ? {}
+      : { parentRunId: request.parentRunId }),
+    ...(request.retryOf === undefined ? {} : { retryOf: request.retryOf }),
+    ...(request.depth === undefined ? {} : { depth: request.depth }),
   };
 
   const next = promote({ runs: [...state.runs, run] }, maxConcurrent);
@@ -365,8 +421,63 @@ export function appendTranscript(
   return {
     runs: state.runs.map((run) => {
       if (run.runId !== runId) return run;
-      const transcript = [...run.transcript, line].slice(-MAX_TRANSCRIPT_LINES);
-      return { ...run, transcript, lastEventAt: line.at };
+      const transcript = [...run.transcript];
+      if (
+        line.role === "tool" &&
+        line.toolName !== undefined &&
+        line.status === "running" &&
+        line.output !== undefined
+      ) {
+        for (let index = transcript.length - 1; index >= 0; index -= 1) {
+          const previous = transcript[index];
+          if (
+            previous === undefined ||
+            previous.role !== "tool" ||
+            previous.status !== "running" ||
+            previous.toolName !== line.toolName ||
+            (line.toolCallId !== undefined &&
+              previous.toolCallId !== undefined &&
+              previous.toolCallId !== line.toolCallId)
+          ) {
+            continue;
+          }
+          transcript[index] = { ...previous, output: line.output, at: line.at };
+          return { ...run, transcript, lastEventAt: line.at };
+        }
+      }
+      if (
+        line.role === "tool" &&
+        line.toolName !== undefined &&
+        (line.status === "done" || line.status === "error")
+      ) {
+        for (let index = transcript.length - 1; index >= 0; index -= 1) {
+          const previous = transcript[index];
+          if (
+            previous === undefined ||
+            previous.role !== "tool" ||
+            previous.status !== "running" ||
+            previous.toolName !== line.toolName ||
+            (line.toolCallId !== undefined &&
+              previous.toolCallId !== undefined &&
+              previous.toolCallId !== line.toolCallId)
+          ) {
+            continue;
+          }
+          transcript[index] = {
+            ...previous,
+            status: line.status,
+            ...(line.output === undefined ? {} : { output: line.output }),
+            at: line.at,
+          };
+          return { ...run, transcript, lastEventAt: line.at };
+        }
+      }
+      transcript.push(line);
+      return {
+        ...run,
+        transcript: transcript.slice(-MAX_TRANSCRIPT_LINES),
+        lastEventAt: line.at,
+      };
     }),
   };
 }
@@ -932,9 +1043,13 @@ export function renderTranscript(run: SubagentRun, width = 100): string[] {
 
 export type LooseAgentEvent = {
   type: string;
+  toolCallId?: string;
   toolName?: string;
   /** tool_execution_start 的调用参数；只读它取路径/命令首行，不外泄。 */
   args?: unknown;
+  result?: unknown;
+  partialResult?: unknown;
+  isError?: boolean;
   message?: { role?: string; content?: unknown };
 };
 
@@ -1087,16 +1202,193 @@ export function extractAssistantText(content: unknown): string {
     .join("");
 }
 
+const TOOL_TARGET_MAX = 120;
+const TOOL_OUTPUT_MAX = 600;
+
+const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "read",
+  "grep",
+  "find",
+  "ls",
+  "subagent",
+  "subagent_wait",
+]);
+
+const WRITE_FILE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "edit",
+  "write",
+  "codemode",
+]);
+
+const EXEC_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "powershell"]);
+
+export function permissionsOfTools(
+  tools: readonly string[],
+  network = false,
+): RunPermissions {
+  const networkAccess =
+    network || tools.some((tool) => tool.startsWith("mcp__"));
+  const capabilities: RunCapabilities = {
+    writeFiles: tools.some((tool) => WRITE_FILE_TOOL_NAMES.has(tool)),
+    execCommands: tools.some((tool) => EXEC_TOOL_NAMES.has(tool)),
+    network: networkAccess,
+  };
+  const scope: PermissionScope =
+    tools.every((tool) => READ_ONLY_TOOL_NAMES.has(tool)) &&
+    !capabilities.writeFiles &&
+    !capabilities.execCommands
+      ? "read-only"
+      : "read-write";
+  return { scope, tools: [...tools], capabilities };
+}
+
+/** 子代理工具白名单只能收窄，不能越过父会话当前可用的工具。 */
+export function clampToolsToParent(
+  tools: readonly string[],
+  parentTools: readonly string[],
+): string[] {
+  if (parentTools.length === 0) return [...tools];
+  const allowed = new Set(parentTools);
+  return tools.filter((tool) => allowed.has(tool));
+}
+
+const oneLine = (text: string): string => text.replace(/\s+/gu, " ").trim();
+
+type ToolArgRecord = Record<string, unknown>;
+
+const stringArg = (
+  record: ToolArgRecord,
+  keys: readonly string[],
+): string | undefined => {
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return undefined;
+};
+
+/** 工具调用参数里最能说明「在动哪」的那一段；认不出就不猜。 */
+function summarizeToolTarget(
+  toolName: string,
+  args: unknown,
+): string | undefined {
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    return undefined;
+  }
+  const record = args as ToolArgRecord;
+  let raw: string | undefined;
+  if (toolName === "grep") raw = stringArg(record, ["pattern", "path", "glob"]);
+  else if (toolName === "find") raw = stringArg(record, ["pattern", "path"]);
+  else if (toolName === "bash" || toolName === "powershell") {
+    raw = stringArg(record, ["command", "cmd"]);
+  } else {
+    raw = stringArg(record, [
+      "path",
+      "file_path",
+      "command",
+      "pattern",
+      "query",
+      "url",
+      "description",
+    ]);
+  }
+  if (raw === undefined) {
+    const keys = Object.keys(record);
+    return keys.length === 0 ? undefined : `${keys[0]}`;
+  }
+  return truncateToColumns(oneLine(raw), TOOL_TARGET_MAX, "…");
+}
+
+function toolOutputText(result: unknown): string {
+  if (typeof result === "string") return result;
+  if (!result || typeof result !== "object") return "";
+  const record = result as {
+    content?: unknown;
+    output?: unknown;
+    text?: unknown;
+  };
+  if (Array.isArray(record.content)) {
+    const text = record.content
+      .map((part) => {
+        if (!part || typeof part !== "object") return "";
+        const item = part as { type?: unknown; text?: unknown };
+        return item.type === "text" && typeof item.text === "string"
+          ? item.text
+          : "";
+      })
+      .join("\n");
+    if (text.trim() !== "") return text;
+  }
+  if (typeof record.output === "string") return record.output;
+  if (typeof record.text === "string") return record.text;
+  return "";
+}
+
+const clipToolOutput = (text: string): string | undefined => {
+  const normalized = text.trim();
+  if (normalized === "") return undefined;
+  return normalized.length > TOOL_OUTPUT_MAX
+    ? `${normalized.slice(0, TOOL_OUTPUT_MAX - 1)}…`
+    : normalized;
+};
+
 /**
  * 把 AgentSession 事件折成一行 transcript。
- * 只认两种：工具开始（给 widget 的 step）和 assistant 收尾（给会话视图）。
+ * 只认工具开始/结束（给详情页过程与 step）和 assistant 收尾（给会话视图）。
  */
 export function eventToTranscriptLine(
   event: LooseAgentEvent,
   now: number,
 ): TranscriptLine | null {
   if (event.type === "tool_execution_start" && event.toolName) {
-    return { role: "tool", text: event.toolName, at: now };
+    const target = summarizeToolTarget(event.toolName, event.args);
+    const detailed = event.toolCallId !== undefined || target !== undefined;
+    if (!detailed) {
+      return { role: "tool", text: event.toolName, at: now };
+    }
+    return {
+      role: "tool",
+      text:
+        target === undefined ? event.toolName : `${event.toolName} ${target}`,
+      at: now,
+      ...(event.toolCallId === undefined
+        ? {}
+        : { toolCallId: event.toolCallId }),
+      toolName: event.toolName,
+      ...(target === undefined ? {} : { target }),
+      status: "running",
+    };
+  }
+
+  if (event.type === "tool_execution_update" && event.toolName) {
+    const output = clipToolOutput(toolOutputText(event.partialResult));
+    if (output === undefined) return null;
+    return {
+      role: "tool",
+      text: event.toolName,
+      at: now,
+      ...(event.toolCallId === undefined
+        ? {}
+        : { toolCallId: event.toolCallId }),
+      toolName: event.toolName,
+      status: "running",
+      output,
+    };
+  }
+
+  if (event.type === "tool_execution_end" && event.toolName) {
+    const output = clipToolOutput(toolOutputText(event.result));
+    return {
+      role: "tool",
+      text: event.toolName,
+      at: now,
+      ...(event.toolCallId === undefined
+        ? {}
+        : { toolCallId: event.toolCallId }),
+      toolName: event.toolName,
+      status: event.isError === true ? "error" : "done",
+      ...(output === undefined ? {} : { output }),
+    };
   }
 
   if (event.type === "message_end" && event.message?.role === "assistant") {

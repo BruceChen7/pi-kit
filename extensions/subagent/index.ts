@@ -57,14 +57,12 @@ import {
   appendTranscript,
   clampToolsToParent,
   collectWaitResult,
-  createState,
   DEFAULT_MAX_CONCURRENT,
   deliveryFor,
   detachToBackground,
   displayTitle,
   eventToTranscriptLine,
   FOREGROUND_DETACH_MS,
-  findRun,
   formatElapsed,
   isTerminal,
   type LooseAgentEvent,
@@ -109,6 +107,11 @@ import {
   rpcRunStatus,
   rpcRunSummary,
 } from "./rpc.ts";
+import {
+  createRunTable,
+  type LaunchContext,
+  type SendMessageSink,
+} from "./run-table.ts";
 import {
   bootChildSession,
   type ChildCapabilities,
@@ -237,50 +240,21 @@ async function readAgentDir(
 
 export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   log.info("extension registered", { tool: "subagent" });
-  let state = createState();
+  const table = createRunTable();
+  const mutate = (
+    transition: (current: SubagentState) => SubagentState,
+  ): void => {
+    table.apply(transition(table.state()));
+  };
   let lastContext: ExtensionToolContext | undefined;
   /** 跨扩展事件的实例与序号：reload 后 instanceId 变化，序号不跨实例比较。 */
   const events = createPublisher(`subagent-${randomUUID()}`);
   let seenStatusOwner: SeenEvent | undefined;
   let lastSnapshot: ReturnType<typeof snapshotOf> | undefined;
-  const sessions = new Map<string, AgentSession>();
-  const inflight = new Set<string>();
   /** 等待方只关心「有 run 终态了」，不关心是哪一条；醒来自己查 state。 */
   const settleWaiters = new Set<() => void>();
-  /** 已经投递过终态的 runId，防止 launch 与 stop 两路各自 deliver 一次。 */
-  const delivered = new Set<string>();
-  /**
-   * 已经有 `wait` 调用在盯的 runId。它们的终态结果会随 wait 的返回值送达，
-   * 再发一次 `subagent:result` 只会多烧一轮 `triggerTurn`。
-   */
-  const awaited = new Set<string>();
-  /**
-   * 正文已以 `subagent:result` 注入主会话的 runId。注入先于 wait 时，
-   * wait 的返回值再带同一份正文就是重复投递（审计：502 个会话文件里 3 例）。
-   */
-  const injected = new Set<string>();
-  /** foreground 调用的 onUpdate：键是 runId，调用返回后立刻移除。 */
-  const liveUpdates = new Map<string, AgentToolUpdateCallback>();
-  type SendMessageSink = (
-    message: Parameters<typeof pi.sendMessage>[0],
-    options?: Parameters<typeof pi.sendMessage>[1],
-  ) => void;
-  /** 嵌套 run 的结果要回到派生它的子会话，而不是这个扩展所在的父会话。 */
-  const deliverySinks = new Map<string, SendMessageSink>();
-  type LaunchContext = {
-    cwd: string;
-    parentModel?: ExtensionToolContext["model"];
-    parentThinking?: ExtensionToolContext["thinkingLevel"];
-    modelRegistry?: ExtensionToolContext["modelRegistry"];
-  };
-  /** 每个 run 创建时的启动上下文快照；launch 不重读会被后续工具调用改写的 lastContext。 */
-  const launchContexts = new Map<string, LaunchContext>();
-  /** 每个 run 的子会话消息入口：嵌套 run / 嵌套 retry 的结果回到派生它的那个子会话。 */
-  const childSenders = new Map<string, SendMessageSink>();
   const clearRunResources = (runId: string): void => {
-    deliverySinks.delete(runId);
-    launchContexts.delete(runId);
-    childSenders.delete(runId);
+    table.clearResources(runId);
   };
   let ticker: ReturnType<typeof setInterval> | undefined;
   /**
@@ -372,13 +346,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   /** 一个 onUpdate 可能同时盯着多条 run，一次推送合成一行，别把工具行刷屏。 */
   const pushProgress = (now: number): void => {
     const byUpdate = new Map<AgentToolUpdateCallback, string[]>();
-    for (const [runId, update] of liveUpdates) {
-      const run = findRun(state, runId);
-      const line = run ? progressLine(run, now) : undefined;
+    for (const record of table.records()) {
+      if (record.liveUpdate === undefined) continue;
+      const line = progressLine(record.run, now);
       if (!line) continue;
-      const lines = byUpdate.get(update);
+      const lines = byUpdate.get(record.liveUpdate);
       if (lines) lines.push(line);
-      else byUpdate.set(update, [line]);
+      else byUpdate.set(record.liveUpdate, [line]);
     }
     for (const [update, lines] of byUpdate) {
       try {
@@ -397,7 +371,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
   const tick = (): void => {
     const now = Date.now();
-    if (activeRuns(state).length === 0) {
+    if (activeRuns(table.state()).length === 0) {
       stopTicker();
       return;
     }
@@ -407,7 +381,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
   /** 有活跃 run 就保证 ticker 在跑，没有就停。重复调用无副作用。 */
   const syncTicker = (): void => {
-    if (activeRuns(state).length === 0) {
+    if (activeRuns(table.state()).length === 0) {
       stopTicker();
       return;
     }
@@ -442,7 +416,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         const colorize = uiHostProfile(ctx).themeColors
           ? (tone: Tone, text: string) => theme.fg(tone, text)
           : undefined;
-        const lines = renderWidgetLines(state, now, {
+        const lines = renderWidgetLines(table.state(), now, {
           maxRows: widgetRowLimit(ctx),
           colorize,
         });
@@ -451,7 +425,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     } catch {
       // 同上。
     }
-    const status = statusLine(state, now);
+    const status = statusLine(table.state(), now);
     refreshing = true;
     try {
       publishBadge(status);
@@ -464,7 +438,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   };
 
   const publishSnapshot = (force = false): void => {
-    const snapshot = snapshotOf(state.runs);
+    const snapshot = snapshotOf(table.runs());
     if (!force && sameSnapshot(lastSnapshot, snapshot)) return;
     lastSnapshot = snapshot;
     try {
@@ -495,7 +469,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
   /** 只对真正终态的 run 出结果；非终态返回 undefined，让调用方继续等。 */
   const settledOutcome = (runId: string): SettledOutcome | undefined => {
-    const run = findRun(state, runId);
+    const run = table.run(runId);
     if (!run || !isTerminal(run.status)) return undefined;
     return {
       kind: "settled",
@@ -511,7 +485,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     settledOutcome(runId) ?? {
       kind: "settled",
       runId,
-      agent: findRun(state, runId)?.agent ?? "unknown",
+      agent: table.run(runId)?.agent ?? "unknown",
       status: "stopped",
       text: "",
     };
@@ -528,7 +502,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     new Promise<boolean>((resolve, reject) => {
       const allSettled = (): boolean =>
         runIds.every((runId) => {
-          const run = findRun(state, runId);
+          const run = table.run(runId);
           return !run || isTerminal(run.status);
         });
 
@@ -570,11 +544,12 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
   /** 终态的广播：唤醒 waiter、发事件。同一个 run 只做一次。 */
   const publishSettled = (runId: string): boolean => {
-    if (delivered.has(runId)) return false;
-    const run = findRun(state, runId);
-    if (!run || !isTerminal(run.status)) return false;
+    const record = table.record(runId);
+    if (!record || record.delivered) return false;
+    const run = record.run;
+    if (!isTerminal(run.status)) return false;
 
-    delivered.add(runId);
+    record.delivered = true;
     notifySettled();
     emitEvent("settled", run);
     return true;
@@ -585,10 +560,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
    * 父自己调 `stop` 时不走这条路：正文已经在 tool result 里，再发一条就是重复。
    */
   const sendResult = (runId: string): void => {
-    const run = findRun(state, runId);
+    const record = table.record(runId);
+    const run = record?.run;
     const outcome = settledOutcome(runId);
-    if (!run || !outcome) return;
-    if (!run.background || awaited.has(runId)) return;
+    if (!record || !run || !outcome) return;
+    if (!run.background || record.awaited) return;
 
     const header =
       run.status === "done"
@@ -611,10 +587,10 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       details: { runId: run.runId, agent: run.agent, status: run.status },
     };
     try {
-      const sink = deliverySinks.get(runId);
+      const sink = record.deliverySink;
       if (sink) sink(message, { triggerTurn: true });
       else pi.sendMessage(message, { triggerTurn: true });
-      injected.add(runId);
+      record.injected = true;
     } catch (error) {
       log.error("result delivery failed", {
         runId,
@@ -670,14 +646,12 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return;
     }
     if (action.kind === "retry") {
-      const parentLaunch =
+      const parentRecord =
         action.parentRunId === undefined
           ? undefined
-          : launchContexts.get(action.parentRunId);
-      const parentSink =
-        action.parentRunId === undefined
-          ? undefined
-          : childSenders.get(action.parentRunId);
+          : table.record(action.parentRunId);
+      const parentLaunch = parentRecord?.launchContext;
+      const parentSink = parentRecord?.childSender;
       void runTask({
         agent: action.agent,
         task: action.task,
@@ -740,7 +714,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
 
     const outcome = handleRpc(
-      state,
+      table.state(),
       parsed.request,
       parsed.request.method === "retry"
         ? { newRunId: randomUUID().slice(0, 8) }
@@ -873,7 +847,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     event: RunLedgerEvent,
     extra: { resultChars?: number } = {},
   ): void => {
-    const run = findRun(state, runId);
+    const run = table.run(runId);
     if (!run) return;
     try {
       pi.appendEntry(
@@ -928,11 +902,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   };
 
   const launch = async (runId: string): Promise<void> => {
-    const run = findRun(state, runId);
+    const run = table.run(runId);
     if (!run) return;
 
     const ctx = liveContext();
-    const launchContext = launchContexts.get(runId);
+    const launchContext = table.record(runId)?.launchContext;
     const cwd = launchContext?.cwd ?? ctx?.cwd ?? process.cwd();
     const { profiles } = await loadProfiles(cwd);
     const profile =
@@ -940,11 +914,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
     if (!profile) {
       log.error("profile missing at launch", { runId, agent: run.agent });
-      state = settle(
-        state,
-        { runId, status: "failed", error: `unknown agent "${run.agent}"` },
-        maxConcurrent,
-        Date.now(),
+      mutate((current) =>
+        settle(
+          current,
+          { runId, status: "failed", error: `unknown agent "${run.agent}"` },
+          maxConcurrent,
+          Date.now(),
+        ),
       );
       recordRun(runId, "failed");
       refreshWidget();
@@ -1006,11 +982,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       log.error("boot failed", { runId, agent: profile.name, reason });
-      state = settle(
-        state,
-        { runId, status: "failed", error: reason },
-        maxConcurrent,
-        Date.now(),
+      mutate((current) =>
+        settle(
+          current,
+          { runId, status: "failed", error: reason },
+          maxConcurrent,
+          Date.now(),
+        ),
       );
       recordRun(runId, "failed");
       refreshWidget();
@@ -1019,15 +997,16 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return;
     }
 
-    sessions.set(runId, session);
+    const record = table.record(runId);
+    if (record) record.session = session;
     session.subscribe((event) => {
       const line = eventToTranscriptLine(event as LooseAgentEvent, Date.now());
       if (!line) return;
-      state = appendTranscript(state, runId, line);
+      mutate((current) => appendTranscript(current, runId, line));
       if (line.role === "tool") {
         // widget 的一步带目标(read 的路径/bash 命令首行)；transcript 行仍只记工具名。
         const step = toolStepLabel(event, cwd);
-        if (step !== null) state = setStep(state, runId, step);
+        if (step !== null) mutate((current) => setStep(current, runId, step));
       }
       refreshWidget();
     });
@@ -1043,16 +1022,18 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         chars: settlement.text.length,
         status: settlement.status,
       });
-      state = settle(
-        state,
-        {
-          runId,
-          status:
-            settlement.status === "intermediate" ? "intermediate" : "done",
-          resultText: settlement.text,
-        },
-        maxConcurrent,
-        Date.now(),
+      mutate((current) =>
+        settle(
+          current,
+          {
+            runId,
+            status:
+              settlement.status === "intermediate" ? "intermediate" : "done",
+            resultText: settlement.text,
+          },
+          maxConcurrent,
+          Date.now(),
+        ),
       );
       recordRun(
         runId,
@@ -1062,20 +1043,23 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       log.error("child failed", { runId, agent: profile.name, reason });
-      state = settle(
-        state,
-        { runId, status: "failed", error: reason },
-        maxConcurrent,
-        Date.now(),
+      mutate((current) =>
+        settle(
+          current,
+          { runId, status: "failed", error: reason },
+          maxConcurrent,
+          Date.now(),
+        ),
       );
       recordRun(runId, "failed");
     } finally {
       reportChildUsage(session, run.agent, run.runId);
-      sessions.delete(runId);
+      const current = table.record(runId);
+      if (current) current.session = undefined;
       disposeChild(session);
       refreshWidget();
       deliver(runId);
-      for (const child of state.runs) {
+      for (const child of table.runs()) {
         if (child.parentRunId === runId && !isTerminal(child.status)) {
           stopRun(child.runId, { notify: false });
           clearRunResources(child.runId);
@@ -1087,11 +1071,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   };
 
   const pump = (): void => {
-    for (const run of state.runs) {
-      if (run.status !== "running" || inflight.has(run.runId)) continue;
-      inflight.add(run.runId);
+    for (const record of table.records()) {
+      const run = record.run;
+      if (run.status !== "running" || record.inflight) continue;
+      record.inflight = true;
       void launch(run.runId).finally(() => {
-        inflight.delete(run.runId);
+        const latest = table.record(run.runId);
+        if (latest) latest.inflight = false;
       });
     }
   };
@@ -1160,15 +1146,14 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     const model = profile.model ?? modelRefOf(parentModel);
     const thinking = profile.thinking ?? parentThinking;
     const runId = input.runId ?? randomUUID().slice(0, 8);
-    launchContexts.set(runId, {
+    const launchContext: LaunchContext = {
       cwd,
       ...(parentModel === undefined ? {} : { parentModel }),
       ...(parentThinking === undefined ? {} : { parentThinking }),
       ...(modelRegistry === undefined ? {} : { modelRegistry }),
-    });
-    if (input.deliverySink) deliverySinks.set(runId, input.deliverySink);
+    };
     const admitted = admit(
-      state,
+      table.state(),
       {
         runId,
         agent: profile.name,
@@ -1193,7 +1178,12 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       maxConcurrent,
       Date.now(),
     );
-    state = admitted.state;
+    table.apply(admitted.state);
+    const admittedRecord = table.record(runId);
+    if (admittedRecord) {
+      admittedRecord.launchContext = launchContext;
+      if (input.deliverySink) admittedRecord.deliverySink = input.deliverySink;
+    }
     recordRun(runId, "start");
     input.onRunId?.(runId);
     log.debug("admit", {
@@ -1202,7 +1192,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       outcome: admitted.outcome,
     });
     refreshWidget();
-    emitEvent("started", findRun(state, runId));
+    emitEvent("started", table.run(runId));
     pump();
 
     if (input.background) {
@@ -1218,10 +1208,10 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
     // 超时这一拍 run 可能刚 settle：先复查。终态就按正常结论返回，
     // 否则标了 background 的那条结果会被 deliver 再投递一次。
-    const live = findRun(state, runId);
+    const live = table.run(runId);
     if (!live || isTerminal(live.status)) return outcomeAfterWait(runId);
 
-    state = detachToBackground(state, runId);
+    table.apply(detachToBackground(table.state(), runId));
     refreshWidget();
     const elapsedMs = Date.now() - live.startedAt;
     const tail = recentTranscriptLines(live);
@@ -1251,7 +1241,8 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     return (childPi: ExtensionAPI): void => {
       const sender: SendMessageSink = (message, options) =>
         childPi.sendMessage(message, options);
-      childSenders.set(parentRunId, sender);
+      const parentRecord = table.record(parentRunId);
+      if (parentRecord) parentRecord.childSender = sender;
       const childTools = (): string[] => {
         try {
           return [...childPi.getActiveTools()];
@@ -1269,7 +1260,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         }
       };
       const owns = (runId: string): boolean => {
-        let current = findRun(state, runId);
+        let current = table.run(runId);
         const seen = new Set<string>();
         while (
           current !== undefined &&
@@ -1278,14 +1269,17 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         ) {
           if (current.parentRunId === parentRunId) return true;
           seen.add(current.runId);
-          current = findRun(state, current.parentRunId);
+          current = table.run(current.parentRunId);
         }
         return false;
       };
       const ownedRuns = (activeOnly: boolean) =>
-        state.runs.filter(
-          (run) => owns(run.runId) && (!activeOnly || !isTerminal(run.status)),
-        );
+        table
+          .runs()
+          .filter(
+            (run) =>
+              owns(run.runId) && (!activeOnly || !isTerminal(run.status)),
+          );
 
       const parameters = Type.Object({
         action: Type.Optional(
@@ -1349,7 +1343,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
               const runId = params.runId?.trim();
               if (!runId) throw new Error("status requires runId");
               if (!owns(runId)) throw new Error(`unknown run "${runId}"`);
-              const run = findRun(state, runId);
+              const run = table.run(runId);
               if (!run) throw new Error(`unknown run "${runId}"`);
               return structuredResult(
                 `${run.runId} ${run.agent} ${run.status}${run.resultText ? `\n${run.resultText}` : ""}`,
@@ -1362,7 +1356,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
               if (!runId) throw new Error("stop requires runId");
               if (!owns(runId)) throw new Error(`unknown run "${runId}"`);
               const findings = stopRun(runId, { notify: false });
-              const run = findRun(state, runId);
+              const run = table.run(runId);
               const head = `stopped ${runId} (${run?.status ?? "unknown"})`;
               return structuredResult(
                 findings ? `${head}\n\n${findings}` : head,
@@ -1398,12 +1392,17 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
                   deliverySink: sender,
                   onRunId: (runId) => {
                     startedRunId = runId;
-                    if (onUpdate && !background)
-                      liveUpdates.set(runId, onUpdate);
+                    if (onUpdate && !background) {
+                      const record = table.record(runId);
+                      if (record) record.liveUpdate = onUpdate;
+                    }
                   },
                 });
               } finally {
-                if (startedRunId) liveUpdates.delete(startedRunId);
+                if (startedRunId) {
+                  const record = table.record(startedRunId);
+                  if (record) record.liveUpdate = undefined;
+                }
               }
 
               if (outcome.kind === "settled" && outcome.status === "failed") {
@@ -1425,7 +1424,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
                     step: outcome.step,
                     resultText: "",
                     receipt: observeRuns(
-                      [findRun(state, outcome.runId)].flatMap((run) =>
+                      [table.run(outcome.runId)].flatMap((run) =>
                         run === undefined ? [] : [run],
                       ),
                     ),
@@ -1448,7 +1447,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
                 status: outcome.kind === "settled" ? outcome.status : null,
                 resultText: outcome.kind === "settled" ? outcome.text : "",
                 receipt: observeRuns(
-                  [findRun(state, outcome.runId)].flatMap((run) =>
+                  [table.run(outcome.runId)].flatMap((run) =>
                     run === undefined ? [] : [run],
                   ),
                 ),
@@ -1507,8 +1506,10 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
             });
           }
           for (const runId of runIds) {
-            awaited.add(runId);
-            if (onUpdate) liveUpdates.set(runId, onUpdate);
+            const record = table.record(runId);
+            if (!record) continue;
+            record.awaited = true;
+            if (onUpdate) record.liveUpdate = onUpdate;
           }
           let timedOut: boolean;
           try {
@@ -1518,19 +1519,25 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
             });
           } finally {
             for (const runId of runIds) {
-              liveUpdates.delete(runId);
-              const run = findRun(state, runId);
-              if (!run || !isTerminal(run.status)) awaited.delete(runId);
+              const record = table.record(runId);
+              if (!record) continue;
+              record.liveUpdate = undefined;
+              if (!isTerminal(record.run.status)) record.awaited = false;
             }
           }
-          const result = collectWaitResult(state, runIds, timedOut, Date.now());
+          const result = collectWaitResult(
+            table.state(),
+            runIds,
+            timedOut,
+            Date.now(),
+          );
           return structuredResult(renderWaitResult(result), {
             action: "wait",
             runs: result.runs,
             timedOut,
             receipt: observeRuns(
               runIds.flatMap((runId) => {
-                const run = findRun(state, runId);
+                const run = table.run(runId);
                 return run === undefined ? [] : [run];
               }),
             ),
@@ -1541,8 +1548,9 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   }
 
   const steer = async (runId: string, text: string): Promise<boolean> => {
-    const run = findRun(state, runId);
-    const session = sessions.get(runId);
+    const record = table.record(runId);
+    const run = record?.run;
+    const session = record?.session;
     if (!run || !session || isTerminal(run.status)) {
       log.info("steer rejected", {
         runId,
@@ -1566,16 +1574,16 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     runId: string,
     options: { notify?: boolean } = {},
   ): string => {
-    const initial = findRun(state, runId);
+    const initial = table.run(runId);
     if (!initial) return "";
 
-    for (const child of state.runs) {
+    for (const child of table.runs()) {
       if (child.parentRunId === runId && !isTerminal(child.status)) {
         stopRun(child.runId, { notify: false });
         clearRunResources(child.runId);
       }
     }
-    const run = findRun(state, runId);
+    const run = table.run(runId);
     if (!run) return "";
 
     if (isTerminal(run.status)) {
@@ -1586,7 +1594,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
     const current = run;
 
-    const session = sessions.get(runId);
+    const session = table.record(runId)?.session;
     const findings = session
       ? salvageFindings({
           messages: session.messages,
@@ -1597,7 +1605,9 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
     if (session) void session.abort().catch(() => undefined);
     recordRun(runId, "stopped");
-    state = stop(state, runId, maxConcurrent, Date.now(), findings);
+    mutate((current) =>
+      stop(current, runId, maxConcurrent, Date.now(), findings),
+    );
     refreshWidget();
     if (publishSettled(runId) && options.notify !== false) sendResult(runId);
     clearRunResources(runId);
@@ -1631,7 +1641,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   };
 
   const describeRun = (runId: string): string => {
-    const run = findRun(state, runId);
+    const run = table.run(runId);
     if (!run) return `unknown run "${runId}"`;
     const title = displayTitle(run);
     const titlePart = title === "" ? "" : ` · ${title}`;
@@ -1645,11 +1655,14 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     onUpdate: AgentToolUpdateCallback<StructuredPayload> | undefined,
   ): Promise<AgentToolResult<StructuredPayload>> => {
     const requested = params.runIds?.length ? params.runIds : undefined;
-    const { targets, unknown } = selectWaitTargets(state, requested);
+    const { targets, unknown } = selectWaitTargets(table.state(), requested);
     if (unknown.length > 0) {
       throw new Error(
         `unknown run "${unknown.join('", "')}". Available: ${
-          state.runs.map((run) => run.runId).join(", ") || "(none)"
+          table
+            .runs()
+            .map((run) => run.runId)
+            .join(", ") || "(none)"
         }`,
       );
     }
@@ -1665,8 +1678,10 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     }
 
     for (const runId of runIds) {
-      awaited.add(runId);
-      if (onUpdate) liveUpdates.set(runId, onUpdate);
+      const record = table.record(runId);
+      if (!record) continue;
+      record.awaited = true;
+      if (onUpdate) record.liveUpdate = onUpdate;
     }
     let timedOut: boolean;
     try {
@@ -1676,16 +1691,22 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       });
     } finally {
       for (const runId of runIds) {
-        liveUpdates.delete(runId);
-        const run = findRun(state, runId);
-        if (!run || !isTerminal(run.status)) awaited.delete(runId);
+        const record = table.record(runId);
+        if (!record) continue;
+        record.liveUpdate = undefined;
+        if (!isTerminal(record.run.status)) record.awaited = false;
       }
     }
 
-    const result = collectWaitResult(state, runIds, timedOut, Date.now());
+    const result = collectWaitResult(
+      table.state(),
+      runIds,
+      timedOut,
+      Date.now(),
+    );
     // settle 先于本次 wait 时正文可能已经注入主会话，wait 再带一份就是重复投递。
     for (const waited of result.runs) {
-      if (waited.text !== "" && injected.has(waited.runId)) {
+      if (waited.text !== "" && table.record(waited.runId)?.injected === true) {
         waited.text = `result already delivered as a subagent message in this session (run ${waited.runId}); not repeated here.`;
       }
     }
@@ -1695,7 +1716,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       timedOut,
       receipt: observeRuns(
         runIds.flatMap((runId) => {
-          const run = findRun(state, runId);
+          const run = table.run(runId);
           return run === undefined ? [] : [run];
         }),
       ),
@@ -1764,9 +1785,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
       switch (action) {
         case "list": {
-          const live = state.runs.filter(
-            (run) => !isTerminal(run.status) || run.status === "intermediate",
-          );
+          const live = table
+            .runs()
+            .filter(
+              (run) => !isTerminal(run.status) || run.status === "intermediate",
+            );
           const text =
             live.length === 0
               ? "no active subagent runs"
@@ -1786,7 +1809,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         case "status": {
           const runId = params.runId?.trim();
           if (!runId) throw new Error("status requires runId");
-          const run = findRun(state, runId);
+          const run = table.run(runId);
           if (!run) throw new Error(`unknown run "${runId}"`);
           const text = [
             describeRun(runId),
@@ -1813,7 +1836,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
           const runId = params.runId?.trim();
           if (!runId) throw new Error("stop requires runId");
           const findings = stopRun(runId, { notify: false });
-          const run = findRun(state, runId);
+          const run = table.run(runId);
           const head = `stopped ${runId} (${run?.status ?? "unknown"})`;
           return structuredResult(findings ? `${head}\n\n${findings}` : head, {
             action,
@@ -1839,11 +1862,17 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
               background,
               onRunId: (runId) => {
                 startedRunId = runId;
-                if (onUpdate && !background) liveUpdates.set(runId, onUpdate);
+                if (onUpdate && !background) {
+                  const record = table.record(runId);
+                  if (record) record.liveUpdate = onUpdate;
+                }
               },
             });
           } finally {
-            if (startedRunId) liveUpdates.delete(startedRunId);
+            if (startedRunId) {
+              const record = table.record(startedRunId);
+              if (record) record.liveUpdate = undefined;
+            }
           }
 
           if (outcome.kind === "settled" && outcome.status === "failed") {
@@ -1872,7 +1901,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
               tail: outcome.tail,
               resultText: "",
               receipt: observeRuns(
-                [findRun(state, outcome.runId)].flatMap((run) =>
+                [table.run(outcome.runId)].flatMap((run) =>
                   run === undefined ? [] : [run],
                 ),
               ),
@@ -1894,7 +1923,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
             status: outcome.kind === "settled" ? outcome.status : null,
             resultText: outcome.kind === "settled" ? outcome.text : "",
             receipt: observeRuns(
-              [findRun(state, outcome.runId)].flatMap((run) =>
+              [table.run(outcome.runId)].flatMap((run) =>
                 run === undefined ? [] : [run],
               ),
             ),
@@ -1945,32 +1974,22 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
   pi.on("session_start", (_event, ctx) => {
     reportUnsettledRuns(ctx);
-    state = stateFromLedger(ctx);
+    table.reset(stateFromLedger(ctx).runs);
     stopTicker();
-    liveUpdates.clear();
-    deliverySinks.clear();
-    launchContexts.clear();
-    childSenders.clear();
-    delivered.clear();
-    awaited.clear();
-    injected.clear();
-    sessions.clear();
-    inflight.clear();
     // 放在重建 state 之后：等待方醒来读到 ledger 重建出的终态，与重置前一致。
     notifySettled();
   });
 
   pi.on("session_shutdown", () => {
     stopTicker();
-    liveUpdates.clear();
-    deliverySinks.clear();
-    launchContexts.clear();
-    childSenders.clear();
+    for (const record of table.records()) record.liveUpdate = undefined;
     // 会话没了，run 就是停了；先落成 stopped 再唤醒，等待方拿到的结论和以前一致。
-    for (const run of activeRuns(state)) {
+    for (const run of activeRuns(table.state())) {
       recordRun(run.runId, "stopped");
-      state = stop(state, run.runId, maxConcurrent, Date.now());
+      mutate((current) => stop(current, run.runId, maxConcurrent, Date.now()));
     }
+    for (const record of table.records())
+      table.clearResources(record.run.runId);
     notifySettled();
     // 之后的 ctx 已经 stale，读它的任何字段都会抛；widget 刷新直接跳过。
     lastContext = undefined;
@@ -1990,7 +2009,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   }
 
   const runtime: SubagentRuntime = {
-    readState: () => state,
+    readState: () => table.state(),
     refreshWidget,
     loadProfiles: async (cwd?: string) =>
       loadProfiles(cwd ?? lastContext?.cwd ?? process.cwd()),

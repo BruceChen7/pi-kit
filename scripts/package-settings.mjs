@@ -18,7 +18,6 @@
  * Layout in the zip (prefix `pi-kit-settings/`):
  *   agent/third_extension_settings.json
  *   agent/query-notes-log/...
- *   agent/doop.json               (doop canvas binding + agent key, mode 0600)
  *   agent/<extra>/...
  *   config/qmd/index.yml
  *   teach/<project>/...            (each ~/work/<project>/.pi/teach with files)
@@ -40,7 +39,6 @@ import { pathToFileURL } from "node:url";
 const DEFAULT_REGISTRY = [
   { base: "agent", rel: "third_extension_settings.json" },
   { base: "agent", rel: "query-notes-log" },
-  { base: "agent", rel: "doop.json" },
   { base: "config", rel: "qmd/index.yml" },
 ];
 
@@ -88,7 +86,6 @@ export const teachZipRel = (project, zipRel) => `teach/${project}/${zipRel}`;
 
 export const renderInstallDoc = ({
   hasGlobal,
-  hasDoopConfig = false,
   hasQmdConfig = false,
   teachProjects = [],
 }) => {
@@ -97,11 +94,6 @@ export const renderInstallDoc = ({
       ? "- `agent/third_extension_settings.json`：全局扩展配置"
       : "- （全局扩展配置在本 zip 中不存在，仅含插件数据）",
     "- `agent/query-notes-log/...`：query_my_notes 插件数据（查询历史）",
-    ...(hasDoopConfig
-      ? [
-          "- `agent/doop.json`：doop 画布扩展配置（baseUrl / canvasId / agentName / agent key）",
-        ]
-      : []),
     ...(hasQmdConfig
       ? ["- `config/qmd/index.yml`：qmd 索引配置（collections / models）"]
       : []),
@@ -117,17 +109,9 @@ export const renderInstallDoc = ({
     "## 还原步骤",
     "1. 备份现有文件：",
     "   cp ~/.pi/agent/third_extension_settings.json ~/.pi/agent/third_extension_settings.json.bak.$(date +%s)",
-    ...(hasDoopConfig
-      ? ["   cp ~/.pi/agent/doop.json ~/.pi/agent/doop.json.bak.$(date +%s)"]
-      : []),
     "2. 解压后按 MANIFEST.txt 对照还原（zip 内前缀为 `pi-kit-settings/`）：",
     "   cp pi-kit-settings/agent/third_extension_settings.json ~/.pi/agent/third_extension_settings.json",
     "   cp -R pi-kit-settings/agent/query-notes-log ~/.pi/agent/",
-    ...(hasDoopConfig
-      ? [
-          "   cp pi-kit-settings/agent/doop.json ~/.pi/agent/doop.json && chmod 600 ~/.pi/agent/doop.json",
-        ]
-      : []),
   ];
   if (hasQmdConfig) {
     lines.push(
@@ -143,11 +127,6 @@ export const renderInstallDoc = ({
   if (hasQmdConfig) {
     lines.push(
       "- qmd 配置中的 collection path 是按机器写入的绝对路径，换机器还原时请按实际路径调整。",
-    );
-  }
-  if (hasDoopConfig) {
-    lines.push(
-      "- doop.json 里的 agent key（`dpk_…`）等于账号在 `/mcp` 上的全权凭据。换机器后建议在 doop 的 Settings → Agent keys 撤旧铸新，并保持该文件 0600；这个 zip 不要公开。",
     );
   }
   if (teachProjects.length > 0) {
@@ -294,16 +273,12 @@ const main = () => {
   const hasGlobal = specs.some((s) =>
     s.zipPath.includes("third_extension_settings.json"),
   );
-  const hasDoopConfig = specs.some((s) =>
-    s.zipPath.endsWith("agent/doop.json"),
-  );
   const hasQmdConfig = specs.some((s) =>
     s.zipPath.endsWith("config/qmd/index.yml"),
   );
   const manifest = renderManifest(specs);
   const installDoc = renderInstallDoc({
     hasGlobal,
-    hasDoopConfig,
     hasQmdConfig,
     teachProjects: teachDirs.map(({ project }) => project),
   });
@@ -346,12 +321,6 @@ const main = () => {
     console.log(
       "⚠  agent/third_extension_settings.json may contain sensitive data " +
         "(e.g. remoteApproval botToken/chatId) — keep the zip private.",
-    );
-  }
-  if (hasDoopConfig) {
-    console.log(
-      "⚠  agent/doop.json holds a doop agent key (dpk_…), i.e. account-wide " +
-        "access to /mcp — keep the zip private and consider rotating it.",
     );
   }
 };

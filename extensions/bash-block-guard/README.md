@@ -28,8 +28,8 @@
 这两天会话里被文本扫描误拦、现在放行的形状：
 
 ```shell
-make -C doop-docker start-hiragino 2>&1 | tail -10
-for i in $(seq 1 20); do curl -fsS http://localhost:4300/healthz >/dev/null 2>&1 && echo "healthy on try $i" && break; sleep 1; done
+make -C services/api start 2>&1 | tail -10
+for i in $(seq 1 20); do curl -fsS http://localhost:8080/healthz >/dev/null 2>&1 && echo "healthy on try $i" && break; sleep 1; done
 
 for i in $(seq 1 10); do ps -o pid=,rss=,command= -p 52176 | awk '{print $1, $2"KB", $3}'; sleep 1; done
 

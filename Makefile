@@ -1,12 +1,10 @@
 .PHONY: help install install-all install-plugins install-skills install-third-party \
 	install-clis install-opencli-adapters update-clis update-peer-deps update-skills test lint \
-	package-settings restore-settings \
-	doop-start doop-stop doop-update
+	package-settings restore-settings
 
 PLUGIN_SCOPE ?= --library
 THIRD_PARTY_MODE ?= --install-only
 SKILLS_COMMAND ?= import
-DOOP_DIR ?= doop-docker
 
 help:
 	@echo "pi-kit installer targets:"
@@ -23,15 +21,10 @@ help:
 	@echo "  make restore-settings       Restore extension settings + plugin data + qmd config + teach data from a package-settings zip"
 	@echo "                              (ZIP=<zip-or-dir> | DRY_RUN=1 preview | NO_BACKUP=1 skip .bak backups)"
 	@echo ""
-	@echo "  make doop-start              Start local doop container (host :4300; first run builds)"
-	@echo "  make doop-stop               Stop local doop container (bind-mounted data stays)"
-	@echo "  make doop-update             Rebuild doop (DOOP_REF=tag|sha, default v0.15.0)"
-	@echo ""
 	@echo "Examples:"
 	@echo "  make install"
 	@echo "  make install-plugins PLUGIN_SCOPE=--project"
 	@echo "  make install-third-party THIRD_PARTY_MODE=--enable-defaults"
-	@echo "  make doop-start"
 
 install: install-all
 
@@ -72,12 +65,3 @@ test:
 
 lint:
 	npm run lint
-
-doop-start:
-	$(MAKE) -C $(DOOP_DIR) start
-
-doop-stop:
-	$(MAKE) -C $(DOOP_DIR) stop
-
-doop-update:
-	$(MAKE) -C $(DOOP_DIR) update

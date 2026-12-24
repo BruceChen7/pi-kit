@@ -82,6 +82,11 @@ export const FC_IS_GUIDANCE = [
   "- 纯文档改动（README、SKILL.md、prompts、计划模板）不适用 FC/IS：不要为文档编造 Core/Shell 划分或表测，写清读者路径与验证命令即可。",
 ];
 
+export const HIDDEN_STATE_MACHINE_GUIDANCE = [
+  "- 不允许隐藏的状态机（Hidden State Machine）：不要用散落的布尔值、标志位或临时条件承载模式/阶段。",
+  "  领域里存在状态机时，在 Implementation 中显式写出 named states 和转换表，状态与转换标签用英文。",
+];
+
 const stripGuidanceBullet = (line: string): string => line.replace(/^-\s*/, "");
 
 /** The content form a standard plan section must contain to pass the policy. */

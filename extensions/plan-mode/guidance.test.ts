@@ -7,6 +7,7 @@ import {
   BOUNDARIES_SEQUENCE_GUIDANCE,
   FC_IS_GUIDANCE,
   FLOW_TREE_GUIDANCE,
+  HIDDEN_STATE_MACHINE_GUIDANCE,
   IMPLEMENTATION_CALL_TREE_GUIDANCE,
   MERMAID_CONFIG_LIGHT,
   PLAN_CONTENT_FORM_RULES,
@@ -123,6 +124,15 @@ describe("FC/IS guidance scope", () => {
   it("exempts docs and skill files in act prompts", () => {
     expect(FC_IS_TEST_GUIDANCE).toContain("SKILL.md 没有 Core/Shell 之分");
     expect(FC_IS_TEST_GUIDANCE).toContain("写可执行代码的测试");
+  });
+});
+
+describe("HIDDEN_STATE_MACHINE_GUIDANCE", () => {
+  it("bans hidden state machines and asks for explicit English state machines", () => {
+    const text = HIDDEN_STATE_MACHINE_GUIDANCE.join("\n");
+    expect(text).toContain("Hidden State Machine");
+    expect(text).toContain("named states");
+    expect(text).toContain("英文");
   });
 });
 

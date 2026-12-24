@@ -35,7 +35,6 @@
       "./extensions/qmd-search",
       "./extensions/cc-switch",
       "./extensions/confluence",
-      "./extensions/prompt-clarify",
       "./extensions/query-notes-log",
       "./extensions/subagent",
       "./extensions/poteto-route",

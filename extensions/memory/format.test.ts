@@ -6,6 +6,7 @@ import {
   isMemoryDisabled,
   isProvisionalAutoArchiveEnabled,
   normalizeClaimText,
+  recallQueryOf,
   resolveCheckupHours,
   resolveProvisionalAgedDays,
   resolveProvisionalArchiveDays,
@@ -72,9 +73,24 @@ describe("memory format and env parsing", () => {
         checkup: "待确认 1",
       }),
     ).toContain("(verify: docs/a.md)");
+    expect(
+      formatMemoryMessage({
+        hits: [{ id: 2, claim: "规则", anchors: "docs/a.md" }],
+      }),
+    ).toContain("call memory_touch for that id");
     expect(formatMemoryMessage({ checkup: "待确认 1" })).toBe(
       "<memory-checkup>\n待确认 1\n</memory-checkup>",
     );
     expect(normalizeClaimText("  a   b \n c ")).toBe("a b c");
+  });
+
+  it("strips skill wrappers and comments from recall queries", () => {
+    const wrapped =
+      '<skill name="retro" location="/repo/.pi/skills/retro/SKILL.md">\nReferences are relative to /repo/.pi/skills/retro.\n\n# Retro\n\n正文\n</skill>\n\n<!-- pi-openui-active-program -->\n帮我回顾今天的对话';
+    expect(recallQueryOf(wrapped)).toBe("帮我回顾今天的对话");
+    expect(recallQueryOf(wrapped)).toBe("帮我回顾今天的对话");
+    expect(recallQueryOf("  ")).toBe("");
+    const long = "问".repeat(450);
+    expect(Array.from(recallQueryOf(long))).toHaveLength(400);
   });
 });

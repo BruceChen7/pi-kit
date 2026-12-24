@@ -427,7 +427,7 @@ describe("session hooks", () => {
       calls.find((call) => call.method === "ext.recallForPrompt")?.params,
     ).toMatchObject({
       prompt: "这个规则是什么？",
-      limit: 5,
+      limit: 2,
       semantic: true,
       log: true,
     });
@@ -447,6 +447,27 @@ describe("session hooks", () => {
       provisional_aged_days: 7,
       provisional_archive_days: 30,
     });
+  });
+
+  it("recalls with the plain user question when a skill wrapper is present", async () => {
+    const calls: RpcCall[] = [];
+    const rpc = fakeRpc(
+      {
+        "ext.recallForPrompt": () => ({ hits: [] }),
+        "ext.maybeCheckup": () => ({ ran: false, pending_embeddings: false }),
+      },
+      calls,
+    );
+    const h = createHarness(rpc);
+    await h.emit(
+      "before_agent_start",
+      beforeAgentStartEvent(
+        '<skill name="retro" location="/repo/.pi/skills/retro/SKILL.md">\n# Retro\n正文\n</skill>\n\n没有召回记忆的原因是什么？',
+      ),
+    );
+    expect(
+      calls.find((call) => call.method === "ext.recallForPrompt")?.params,
+    ).toMatchObject({ prompt: "没有召回记忆的原因是什么？", limit: 2 });
   });
 
   it("blocks or notifies on tool_call decisions", async () => {

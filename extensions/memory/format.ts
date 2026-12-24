@@ -1,4 +1,5 @@
-export const DEFAULT_RECALL_LIMIT = 5;
+export const DEFAULT_RECALL_LIMIT = 2;
+const RECALL_QUERY_MAX_CHARS = 400;
 export const CHECKUP_DEFAULT_HOURS = 24;
 export const PROVISIONAL_AGED_DEFAULT_DAYS = 7;
 export const PROVISIONAL_ARCHIVE_DEFAULT_DAYS = 30;
@@ -86,12 +87,23 @@ export function formatMemoryMessage(block: {
       return `- #${hit.id} ${hit.claim}${anchor}`;
     });
     parts.push(
-      `<memory-recall>\nRelevant memory for this prompt:\n${lines.join("\n")}\n</memory-recall>`,
+      `<memory-recall>\nRelevant memory for this prompt:\n${lines.join("\n")}\nIf one of these memories shaped your decision or answer, call memory_touch for that id; skimming does not count.\n</memory-recall>`,
     );
   }
   if (block.checkup)
     parts.push(`<memory-checkup>\n${block.checkup}\n</memory-checkup>`);
   return parts.join("\n\n");
+}
+
+export function recallQueryOf(prompt: string): string {
+  const normalized = prompt
+    .replace(/<skill\b[^>]*>[\s\S]*?<\/skill>/g, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = Array.from(normalized);
+  if (chars.length <= RECALL_QUERY_MAX_CHARS) return normalized;
+  return chars.slice(0, RECALL_QUERY_MAX_CHARS).join("").trim();
 }
 
 export function normalizeClaimText(raw: string): string {

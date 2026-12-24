@@ -16,6 +16,7 @@ import {
   isAutoArbitrateEnabled,
   isMemoryDisabled,
   isProvisionalAutoArchiveEnabled,
+  recallQueryOf,
   resolveCheckupHours,
   resolveProvisionalAgedDays,
   resolveProvisionalArchiveDays,
@@ -542,12 +543,13 @@ export function createMemoryExtension(
       if (event.messageType === "user") {
         const turn = beginUserTurn(sessionState);
         sessionState = turn.state;
-        if (event.prompt.trim()) {
+        const query = recallQueryOf(event.prompt);
+        if (query) {
           try {
             const result = await rpc.call<{ hits?: RecallHit[] }>(
               "ext.recallForPrompt",
               {
-                prompt: event.prompt,
+                prompt: query,
                 limit: DEFAULT_RECALL_LIMIT,
                 exclude_ids: turn.excludeIds,
                 semantic: true,

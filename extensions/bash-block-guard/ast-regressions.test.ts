@@ -10,15 +10,15 @@ const decide = (command: string, timeoutSeconds?: number) =>
  * the text scanner blocked and an AST guard must get right.
  */
 describe("session corpus: bounded polling with output", () => {
-  it("allows the doop health poll (11-26T08:27Z)", () => {
+  it("allows the bounded health poll (11-26T08:27Z)", () => {
     const command = [
-      "make -C doop-docker start-hiragino 2>&1 | tail -10;",
+      "make -C services/api start 2>&1 | tail -10;",
       "echo '--- wait health ---';",
       "for i in $(seq 1 20); do",
-      '  if curl -fsS http://localhost:4300/healthz >/dev/null 2>&1; then echo "healthy on try $i"; break; fi;',
+      '  if curl -fsS http://localhost:8080/healthz >/dev/null 2>&1; then echo "healthy on try $i"; break; fi;',
       "  sleep 1;",
       "done;",
-      "curl -fsS http://localhost:4300/healthz",
+      "curl -fsS http://localhost:8080/healthz",
     ].join(" ");
 
     expect(decide(command)).toEqual({ action: "allow" });

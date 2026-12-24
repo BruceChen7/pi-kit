@@ -126,6 +126,7 @@ HITL tickets can only be resolved through live conversation; an agent can never 
 
 - **Research (AFK)**: Read docs, third-party APIs, or local knowledge bases to surface facts a decision depends on.
   Resolved by `subagent` runs (`agent: "general"`, fresh context) or dedicated research sessions.
+  It always blocks a grilling ticket where the findings are discussed.
   Use when knowledge outside the current working directory is needed.
 
 - **Prototype (HITL)**: Raise the fidelity of a discussion by building a cheap, rough, concrete artifact —
@@ -223,7 +224,7 @@ The user invokes with a map path. Tickets are **optional** — when no ticket is
    Read `.pi/plans/<repo>/wayfinder/map.md` — low-resolution view, not every ticket's body.
 
 2. **Pick a ticket.**
-   Use the one the user specified, if any. Otherwise take the first from the frontier (by dependency order).
+   Use the one the user specified, if any. Otherwise take the first from the frontier (by dependency order); if none remain, ask the user how to turn **Not yet specified** into tickets: the map isn't done until it's empty.
    **Claim it**: add `**Status:** In progress` to the ticket file header.
 
 3. **Resolve it.**
@@ -234,7 +235,7 @@ The user invokes with a map path. Tickets are **optional** — when no ticket is
    Update the ticket file:
    - `## Answer`: record the decision or finding
    - `**Status:** Resolved`
-   Then append a line to the map's **Decisions so far**: `- [<title>](tickets/NN-<slug>.md) — <one-line answer summary>`
+   Then add a context pointer under the map's **Decisions so far** heading: `- [<title>](tickets/NN-<slug>.md) — <one-line answer summary>`
 
 5. **Handle newly surfaced tickets.**
    Add newly surfaced tickets (create and number by dependency order);
@@ -296,4 +297,4 @@ This skill depends on the following locally available skills:
 
 ## Attribution
 
-Adapted from the `wayfinder` skill in https://github.com/mattpocock/skills (v1.3.2) under the MIT License. Pi 适配：map 与 ticket 落在 `.pi/plans/<repo>/wayfinder/`，替代上游的 issue tracker 标签与依赖关系。
+Adapted from the `wayfinder` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：map 与 ticket 落在 `.pi/plans/<repo>/wayfinder/`，替代上游的 issue tracker 标签与依赖关系。

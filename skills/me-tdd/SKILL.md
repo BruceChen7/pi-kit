@@ -53,6 +53,10 @@ This gives **zero confidence**: if the code is wrong, the test is wrong in exact
 
 **The fix**: expected values must come from an independent source of truth — a known-good literal, a worked example, or the spec. Treat the expected value as a fixed constant derived from the problem, not recomputed from the implementation.
 
+## Anti-Pattern: Mock Drift
+
+**Mock drift**: a boundary mock returns, raises, or writes something the real dependency never would, so the test passes against behaviour that doesn't exist. Take the mock's behaviour from an independent source of truth too: a recorded response, the dependency's docs or types, a contract test.
+
 ## Seams: Where Tests Go
 
 A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
@@ -136,5 +140,5 @@ After all tests pass, look for [refactor candidates](refactoring.md):
 
 ## Attribution
 
-Adapted from the `tdd` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License.
+Adapted from the `tdd` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License.
 References shared architecture vocabulary from `/codebase-design`.

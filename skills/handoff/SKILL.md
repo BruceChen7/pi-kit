@@ -17,6 +17,7 @@ Default to Chinese unless the user explicitly asks for another language.
 
 - Save the document to a path produced by `mktemp -t handoff-XXXXXX.md`.
 - Read the file before writing to it, even though it should normally be empty.
+- Start the document with the date and time you wrote it, and tell the next agent that every claim was true then but may have moved on: check any state (branches, PRs, issues) before acting on it.
 - Do not duplicate content already captured in durable artifacts. Reference paths or URLs instead.
 - Prefer references to `.pi/plans/**`, `.pi/contexts/**`, commit SHAs, review comments, and issue
   IDs over copied prose.
@@ -49,6 +50,8 @@ Use this template:
 
 ```md
 # Handoff: <short topic>
+
+Written: <YYYY-MM-DD HH:MM> — every claim below was true then but may have moved on; check any state (branches, PRs, issues) before acting on it.
 
 ## Current goal
 
@@ -108,4 +111,4 @@ A good handoff lets a fresh agent answer these questions in under one minute:
 
 ## Attribution
 
-Adapted from the `handoff` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License. Pi 适配：用 `mktemp` 生成临时文件，引用 `.pi/plans/**` 与 commit。
+Adapted from the `handoff` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：用 `mktemp` 生成临时文件，引用 `.pi/plans/**` 与 commit。

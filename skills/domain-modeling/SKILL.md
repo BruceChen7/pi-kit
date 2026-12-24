@@ -11,7 +11,7 @@ Default to Chinese when interacting with the user unless they explicitly ask for
 
 ## Pi file structure
 
-Most repos have a single context. Domain docs live under `.pi/contexts/` to avoid polluting application source directories:
+Most repos have a single [bounded context](https://martinfowler.com/bliki/BoundedContext.html), in the DDD sense. Domain docs live under `.pi/contexts/` to avoid polluting application source directories:
 
 ```
 <repo>/
@@ -53,6 +53,10 @@ When the user uses a term that conflicts with the existing language in `.pi/cont
 
 When the user uses vague or overloaded terms, propose a precise canonical term. "You're saying 'account' — do you mean the Customer or the User? Those are different things."
 
+### Qualify generic nouns
+
+When a generic noun (action, event, status, type) would mean two things in one context, **qualify** it with the concept that owns it: **Message Action**, not **Action**. Across contexts, leave it bare: the context already **qualifies** it.
+
 ### Discuss concrete scenarios
 
 When domain relationships are being discussed, stress-test them with specific scenarios. Invent scenarios that probe edge cases and force the user to be precise about the boundaries between concepts.
@@ -79,5 +83,5 @@ If any of the three is missing, skip the ADR. Use the format in [ADR-FORMAT.md](
 
 ## Attribution
 
-Adapted from the `domain-modeling` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License.
-Changes synced through v1.3.1: GLOSSARY.md / GLOSSARY-MAP.md naming, updated trigger description. Pi path convention `.pi/contexts/` is kept.
+Adapted from the `domain-modeling` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License.
+Changes synced through v1.3.2+: GLOSSARY.md / GLOSSARY-MAP.md naming, updated trigger description, qualify generic nouns, bold glossary terms inside definitions, ADR changes follow the code, bounded-context link. Pi path convention `.pi/contexts/` is kept.

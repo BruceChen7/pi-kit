@@ -15,7 +15,9 @@ Default to Chinese for questions, specs, plans, and summaries unless the user ex
 
 - Work in **rounds**: ask the whole **frontier** — every question whose prerequisites are already settled — in one numbered round, each with your recommended answer, then wait for the user's answers. Recompute the frontier from the answers and ask the next round.
 - For each question, include your recommended answer and why.
-- If a question can be answered by exploring files, code, docs, or git history, investigate instead of asking the user.
+- Word each question so that "yes" accepts your recommended answer — agreeing must never mean answering "no".
+- Finding facts is your job, never the user's: if a question can be answered by exploring files, code, docs, or git history, investigate instead of asking the user.
+- The grilling is done when the frontier is empty: every branch of the design tree visited, every fact looked up, nothing left silently assumed.
 - Challenge fuzzy terms, overloaded terms, and contradictions with existing code or docs immediately.
 - Treat glossary and ADR inline updates as core behavior — run `/domain-modeling` when domain terms or ADR-worthy decisions crystallise.
 - Do not start implementation from this skill. End by producing reviewed planning artifacts when the user wants to proceed.
@@ -133,4 +135,4 @@ Read those files from `/domain-modeling` before creating or editing `.pi/context
 
 ## Attribution
 
-Adapted from the `grill-with-docs` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License. Pi 适配：把上游 `grilling` 的访谈内容合进本 skill，并接 Pi 的 spec 与 ADR 落点。
+Adapted from the `grill-with-docs` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：把上游 `grilling` 的访谈内容合进本 skill，并接 Pi 的 spec 与 ADR 落点。

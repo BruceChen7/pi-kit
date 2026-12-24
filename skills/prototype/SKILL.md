@@ -17,8 +17,8 @@ Default to Chinese unless the user explicitly asks for another language.
 
 Identify which question is being answered — from the user's prompt, the surrounding code, or by asking if the user is around:
 
-- **"Does this logic / state model feel right?"** → [LOGIC.md](LOGIC.md). Build a single self-contained HTML file — free-play buttons plus tabbed guided walkthroughs — that pushes the state machine through cases that are hard to reason about on paper, and that a non-developer can drive.
-- **"What should this look like?"** → [UI.md](UI.md). Generate several radically different UI variations in a **single self-contained HTML file** (`.pi/html/<repo>/YYYY-MM-DD-<slug>.html`), switchable via an in-memory switcher + a floating bottom bar, and reviewed through **Plannotator annotate** (drag-select/pinpoint annotations → feedback → revise → resubmit with version diff → approve).
+- **"Does this logic / state model feel right?"** → read [LOGIC.md](LOGIC.md).
+- **"What should this look like?"** → read [UI.md](UI.md).
 
 The two branches produce very different artifacts — getting this wrong wastes the whole prototype. If the question is genuinely ambiguous and the user isn't reachable, default to whichever branch better matches the surrounding code (a backend module → logic; a page or component → UI) and state the assumption at the top of the prototype.
 
@@ -53,5 +53,5 @@ For UI prototypes, the verdict usually names the winning variant (or the combina
 
 ## Attribution
 
-Adapted from the `prototype` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License. Pi 适配：产物落 `.pi/html/<repo>/`，走 `plannotator_auto_submit_review` 评审。
+Adapted from the `prototype` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：产物落 `.pi/html/<repo>/`，走 `plannotator_auto_submit_review` 评审。
 

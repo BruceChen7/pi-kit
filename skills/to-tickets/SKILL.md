@@ -140,9 +140,9 @@ Work the **frontier**: any ticket whose blockers are all done. For a purely line
 ```md
 # <NN> — <Ticket title>
 
-## Parent
+## Parent (optional)
 
-Reference to the parent spec/plan/issue, if any.
+The parent spec/plan/issue's title followed by its reference. Omit this section when there is no parent.
 
 ## Type
 
@@ -173,4 +173,4 @@ In either form, avoid specific file paths or code snippets — they go stale fas
 
 ## Attribution
 
-Adapted from the `to-tickets` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License. Pi 适配：本地 ticket 文件与评审门；上游的 issue tracker 发布段未进口。
+Adapted from the `to-tickets` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：本地 ticket 文件与评审门；上游的 issue tracker 发布段未进口。

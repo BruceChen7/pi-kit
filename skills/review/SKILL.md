@@ -10,7 +10,7 @@ description: >
 
 # Plan Code Review
 
-Run a Pi-native two-axis review of the diff between `HEAD` and a fixed point.
+Run a Pi-native two-axis review of the changes since a fixed point.
 
 Each axis runs as its own `subagent` (`agent: "reviewer"`, read-only, fresh context) so the two
 don't pollute each other's context, and this session aggregates the reports they return.
@@ -47,15 +47,19 @@ Do not proceed until the fixed point is clear.
 Capture these commands for the review:
 
 ```bash
-git diff --no-ext-diff <fixed-point>...HEAD
+git diff --no-ext-diff --merge-base <fixed-point>
+git ls-files --others --exclude-standard
 git log <fixed-point>..HEAD --oneline
 ```
 
-Use the three-dot diff so the comparison is against the merge base, not merely the current
-branch tip. Always include `--no-ext-diff`. Do not silently change the user's fixed point.
+The diff covers everything since the fixed point, uncommitted changes included, plus the
+untracked files listed by `git ls-files`. `--merge-base` compares against the merge base, not
+merely the current branch tip. Always include `--no-ext-diff`. Do not silently change the user's
+fixed point.
 
-Confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff is non-empty before
-dispatching subagents. A bad ref or an empty diff must fail here, not inside two children.
+Confirm the fixed point resolves (`git rev-parse <fixed-point>`) and the diff (or untracked file
+list) is non-empty before dispatching subagents. A bad ref or an empty diff must fail here, not
+inside two children.
 
 ### 2. Identify the spec source
 
@@ -146,8 +150,8 @@ Each `task` must stand alone: a child cannot see this conversation, and the `rev
 
 **Standards task** carries:
 
-- the diff text (the child cannot run git, so pass the output, not the command), plus the
-`git log --oneline` output;
+- the diff text and the contents of the untracked files (the child cannot run git, so pass the
+output, not the command), plus the `git log --oneline` output;
 - the standards-source paths found in step 3;
 - the smell baseline from step 3;
 - the brief: report, per file or hunk, every place the diff violates a documented standard (cite
@@ -157,7 +161,7 @@ and the repo overrides the baseline. Skip anything tooling enforces.
 
 **Spec task** carries:
 
-- the diff text and the `git log --oneline` output;
+- the diff text, the contents of the untracked files, and the `git log --oneline` output;
 - the path to the spec, or its fetched contents;
 - the brief: report requirements the spec asked for that are missing or partial, behaviour in the
 diff that wasn't asked for, and requirements that look implemented but wrong. Quote the spec line
@@ -201,3 +205,7 @@ Severity values:
 If an axis has no findings, say so explicitly. If the Spec axis has no source, do not invent
 requirements; state `no spec available` and only review against observable intent if the user
 provided one in conversation.
+
+## Attribution
+
+Adapted from the `code-review` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：只读 `reviewer` subagent 后台并发、`.pi/plans/**` spec 来源、Plannotator 评审门。

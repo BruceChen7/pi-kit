@@ -95,6 +95,8 @@ Each lesson should:
 
 Litter lessons with **citations** — links to external resources backing every claim. This increases trustworthiness and gives the user a path to go deeper.
 
+Only cite URLs you have opened this session.
+
 ## Assets
 
 Lessons are built from reusable **components**, stored in `./assets/`: stylesheets, quiz widgets, simulators, diagram helpers — anything a second lesson could reuse.
@@ -173,4 +175,4 @@ The user will sometimes express preferences for how they want to be taught, or t
 
 ## Attribution
 
-Adapted from the `teach` skill in https://github.com/mattpocock/skills (v1.3.1) under the MIT License.
+Adapted from the `teach` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License.

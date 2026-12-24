@@ -131,6 +131,12 @@ const TICK_MS = 2_000;
 const DEFAULT_WAIT_MS = 5 * 60_000;
 /** 嵌套委派的最大深度；防止一个 agent 递归无限 spawn。 */
 const MAX_SUBAGENT_DEPTH = 3;
+const NESTED_DELEGATION_TOOLS: readonly string[] = [
+  "subagent",
+  "subagent_wait",
+];
+const AGENT_PARAM_DESCRIPTION =
+  "Agent profile name: general (default), explore (read-only), reviewer (read-only). A nested child is clamped to the caller's tools when they are known, and read-only runs cannot delegate.";
 const log = createLogger("subagent", { stderr: null });
 
 const modelRefOf = (
@@ -904,25 +910,43 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
   const launch = async (runId: string): Promise<void> => {
     const run = table.run(runId);
     if (!run) return;
-
-    const ctx = liveContext();
-    const launchContext = table.record(runId)?.launchContext;
-    const cwd = launchContext?.cwd ?? ctx?.cwd ?? process.cwd();
-    const { profiles } = await loadProfiles(cwd);
-    const profile =
-      findProfile(profiles, run.agent) ?? findProfile(profiles, "general");
-
-    if (!profile) {
-      log.error("profile missing at launch", { runId, agent: run.agent });
+    const isLiveRun = (): boolean => {
+      const current = table.run(runId);
+      return current !== undefined && !isTerminal(current.status);
+    };
+    const failRunIfLive = (reason: string): boolean => {
+      if (!isLiveRun()) return false;
       mutate((current) =>
         settle(
           current,
-          { runId, status: "failed", error: `unknown agent "${run.agent}"` },
+          { runId, status: "failed", error: reason },
           maxConcurrent,
           Date.now(),
         ),
       );
       recordRun(runId, "failed");
+      return true;
+    };
+
+    const ctx = liveContext();
+    const launchContext = table.record(runId)?.launchContext;
+    const cwd = launchContext?.cwd ?? ctx?.cwd ?? process.cwd();
+    const { profiles } = await loadProfiles(cwd);
+    if (!isLiveRun()) {
+      log.debug("launch skipped after stop", { runId });
+      refreshWidget();
+      deliver(runId);
+      clearRunResources(runId);
+      pump();
+      return;
+    }
+    const profile =
+      findProfile(profiles, run.agent) ?? findProfile(profiles, "general");
+
+    if (!profile) {
+      const reason = `unknown agent "${run.agent}"`;
+      if (failRunIfLive(reason))
+        log.error("profile missing at launch", { runId, agent: run.agent });
       refreshWidget();
       deliver(runId);
       clearRunResources(runId);
@@ -940,7 +964,8 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     const depth = run.depth ?? 0;
     const effectiveTools = run.tools ?? profile.tools;
     const nestedFactory =
-      depth < MAX_SUBAGENT_DEPTH
+      depth < MAX_SUBAGENT_DEPTH &&
+      NESTED_DELEGATION_TOOLS.some((tool) => effectiveTools.includes(tool))
         ? createNestedExtension(runId, depth)
         : undefined;
 
@@ -981,16 +1006,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      log.error("boot failed", { runId, agent: profile.name, reason });
-      mutate((current) =>
-        settle(
-          current,
-          { runId, status: "failed", error: reason },
-          maxConcurrent,
-          Date.now(),
-        ),
-      );
-      recordRun(runId, "failed");
+      if (failRunIfLive(reason)) {
+        log.error("boot failed", { runId, agent: profile.name, reason });
+      } else {
+        log.debug("boot failed after stop", { runId, reason });
+      }
       refreshWidget();
       deliver(runId);
       clearRunResources(runId);
@@ -999,20 +1019,31 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
 
     const record = table.record(runId);
     if (record) record.session = session;
-    session.subscribe((event) => {
-      const line = eventToTranscriptLine(event as LooseAgentEvent, Date.now());
-      if (!line) return;
-      mutate((current) => appendTranscript(current, runId, line));
-      if (line.role === "tool") {
-        // widget 的一步带目标(read 的路径/bash 命令首行)；transcript 行仍只记工具名。
-        const step = toolStepLabel(event, cwd);
-        if (step !== null) mutate((current) => setStep(current, runId, step));
-      }
-      refreshWidget();
-    });
 
     try {
+      if (!isLiveRun()) {
+        log.debug("child launch skipped after stop", { runId });
+        return;
+      }
+      session.subscribe((event) => {
+        const line = eventToTranscriptLine(
+          event as LooseAgentEvent,
+          Date.now(),
+        );
+        if (!line) return;
+        mutate((current) => appendTranscript(current, runId, line));
+        if (line.role === "tool") {
+          // widget 的一步带目标(read 的路径/bash 命令首行)；transcript 行仍只记工具名。
+          const step = toolStepLabel(event, cwd);
+          if (step !== null) mutate((current) => setStep(current, runId, step));
+        }
+        refreshWidget();
+      });
       await session.prompt(run.task);
+      if (!isLiveRun()) {
+        log.debug("child settled after stop", { runId });
+        return;
+      }
       const settlement = deriveSettlement({
         messages: settlementMessagesFrom(session.messages),
         obligations: [],
@@ -1042,16 +1073,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       );
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      if (!failRunIfLive(reason)) {
+        log.debug("child error after stop", { runId, reason });
+        return;
+      }
       log.error("child failed", { runId, agent: profile.name, reason });
-      mutate((current) =>
-        settle(
-          current,
-          { runId, status: "failed", error: reason },
-          maxConcurrent,
-          Date.now(),
-        ),
-      );
-      recordRun(runId, "failed");
     } finally {
       reportChildUsage(session, run.agent, run.runId);
       const current = table.record(runId);
@@ -1131,11 +1157,17 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       parentHasMcp,
     );
     const depth = input.depth ?? 0;
-    const effectiveTools = clampToolsToParent(profile.tools, parentTools);
-    if (depth < MAX_SUBAGENT_DEPTH) {
-      for (const nestedTool of ["subagent", "subagent_wait"]) {
-        if (!effectiveTools.includes(nestedTool))
-          effectiveTools.push(nestedTool);
+    const effectiveTools = clampToolsToParent(
+      profile.tools,
+      parentTools,
+    ).filter((tool) => !NESTED_DELEGATION_TOOLS.includes(tool));
+    const basePermissions = permissionsOfTools(
+      effectiveTools,
+      capabilities.mcp,
+    );
+    if (depth < MAX_SUBAGENT_DEPTH && basePermissions.scope === "read-write") {
+      for (const nestedTool of NESTED_DELEGATION_TOOLS) {
+        if (parentTools.includes(nestedTool)) effectiveTools.push(nestedTool);
       }
     }
     const parentPermissions = permissionsOfTools(parentTools, parentHasMcp);
@@ -1288,10 +1320,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
           }),
         ),
         agent: Type.Optional(
-          Type.String({
-            description:
-              "Agent profile name: general (all tools), explore (read-only), reviewer (read-only). Default: general.",
-          }),
+          Type.String({ description: AGENT_PARAM_DESCRIPTION }),
         ),
         task: Type.Optional(
           Type.String({ description: "Self-contained task for the child." }),
@@ -1750,10 +1779,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
         }),
       ),
       agent: Type.Optional(
-        Type.String({
-          description:
-            "Agent profile name: general (all tools), explore (read-only), reviewer (read-only). Default: general.",
-        }),
+        Type.String({ description: AGENT_PARAM_DESCRIPTION }),
       ),
       task: Type.Optional(
         Type.String({

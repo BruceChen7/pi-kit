@@ -1314,6 +1314,123 @@ describe("run ledger", () => {
     expect(events).toContain("stopped");
   });
 
+  it.each(["resolve", "reject"] as const)(
+    "does not append a terminal event to the ledger when prompt %ss after stop",
+    async (outcome) => {
+      let releasePrompt: () => void = () => undefined;
+      let rejectPrompt: (error: Error) => void = () => undefined;
+      const session = makeSession("late answer");
+      if (outcome === "resolve") {
+        session.prompt = vi.fn(async () => {
+          await new Promise<void>((resolve) => {
+            releasePrompt = resolve;
+          });
+          session.messages.push({
+            role: "assistant",
+            content: [{ type: "text", text: "late answer" }],
+          });
+        });
+      } else {
+        session.prompt = vi.fn(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectPrompt = reject;
+            }),
+        );
+      }
+      vi.mocked(createAgentSession).mockResolvedValue({ session } as never);
+      const { pi, tools } = makePi();
+      const runtime = registerSubagent(pi as never);
+
+      const started = await call(
+        tools[0],
+        { action: "run", agent: "explore", task: "count dirs" },
+        makeCtx(),
+      );
+      await vi.waitFor(() => expect(session.prompt).toHaveBeenCalled());
+      await call(
+        tools[0],
+        { action: "stop", runId: started.structuredContent.runId },
+        makeCtx(),
+      );
+      if (outcome === "resolve") releasePrompt();
+      else rejectPrompt(new Error("aborted"));
+      await vi.waitFor(() => expect(session.dispose).toHaveBeenCalled());
+
+      const events = ledgerCalls(pi).map(([, data]) => (data as any).event);
+      expect(events).toEqual(["start", "stopped"]);
+      expect(runtime.readState().runs[0]?.status).toBe("stopped");
+    },
+  );
+
+  it("does not prompt a child stopped while booting", async () => {
+    let releaseBoot: () => void = () => undefined;
+    const bootGate = new Promise<void>((resolve) => {
+      releaseBoot = resolve;
+    });
+    const session = makeSession("late answer");
+    vi.mocked(createAgentSession).mockImplementation((async () => {
+      await bootGate;
+      return { session };
+    }) as never);
+    const { pi, tools } = makePi();
+    const runtime = registerSubagent(pi as never);
+
+    const started = await call(
+      tools[0],
+      { action: "run", agent: "explore", task: "count dirs" },
+      makeCtx(),
+    );
+    await vi.waitFor(() =>
+      expect(vi.mocked(createAgentSession)).toHaveBeenCalledTimes(1),
+    );
+    await call(
+      tools[0],
+      { action: "stop", runId: started.structuredContent.runId },
+      makeCtx(),
+    );
+    releaseBoot();
+    await vi.waitFor(() => expect(session.dispose).toHaveBeenCalled());
+
+    expect(session.subscribe).not.toHaveBeenCalled();
+    expect(session.prompt).not.toHaveBeenCalled();
+    const events = ledgerCalls(pi).map(([, data]) => (data as any).event);
+    expect(events).toEqual(["start", "stopped"]);
+    expect(runtime.readState().runs[0]?.status).toBe("stopped");
+  });
+
+  it("does not record a boot failure that lands after stop", async () => {
+    let rejectBoot: (error: Error) => void = () => undefined;
+    vi.mocked(createAgentSession).mockImplementation((async () => {
+      await new Promise<void>((_resolve, reject) => {
+        rejectBoot = reject;
+      });
+      return { session: makeSession("unused") };
+    }) as never);
+    const { pi, tools } = makePi();
+    const runtime = registerSubagent(pi as never);
+
+    const started = await call(
+      tools[0],
+      { action: "run", agent: "explore", task: "count dirs" },
+      makeCtx(),
+    );
+    await vi.waitFor(() =>
+      expect(vi.mocked(createAgentSession)).toHaveBeenCalledTimes(1),
+    );
+    await call(
+      tools[0],
+      { action: "stop", runId: started.structuredContent.runId },
+      makeCtx(),
+    );
+    rejectBoot(new Error("boot blew up"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const events = ledgerCalls(pi).map(([, data]) => (data as any).event);
+    expect(events).toEqual(["start", "stopped"]);
+    expect(runtime.readState().runs[0]?.status).toBe("stopped");
+  });
+
   it("reports unsettled runs from the previous session on session_start", () => {
     const { pi } = makePi();
     registerSubagent(pi as never);
@@ -1771,7 +1888,7 @@ describe("run metadata and nested delegation", () => {
     expect(result.structuredContent.status).toBe("done");
     const run = runtime.readState().runs[0];
     expect(run).toBeDefined();
-    expect(run?.tools).toEqual(["read", "subagent", "subagent_wait"]);
+    expect(run?.tools).toEqual(["read"]);
     expect(run?.scope).toBe("read-only");
     expect(run?.capabilities).toEqual({
       writeFiles: false,
@@ -1782,6 +1899,163 @@ describe("run metadata and nested delegation", () => {
     expect(run?.thinking).toBe("max");
     const options = loaderOptions.at(-1);
     expect(options.systemPrompt).toBeUndefined();
+    expect(
+      options.extensionFactories.filter(
+        (entry: unknown) => typeof entry === "function",
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps nested delegation away from a read-only profile even when the parent exposes it", async () => {
+    vi.mocked(createAgentSession).mockResolvedValue({
+      session: makeSession("ok"),
+    } as never);
+    const { pi, tools } = makePi();
+    pi.getActiveTools.mockReturnValue([
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "bash",
+      "subagent",
+      "subagent_wait",
+    ]);
+    const runtime = registerSubagent(pi as never);
+
+    await call(
+      tools[0],
+      {
+        action: "run",
+        agent: "reviewer",
+        task: "review it",
+        background: false,
+      },
+      makeCtx(),
+    );
+
+    const run = runtime.readState().runs[0];
+    expect(run?.tools).toEqual(["read", "grep", "find", "ls"]);
+    expect(run?.scope).toBe("read-only");
+    const options = loaderOptions.at(-1);
+    expect(
+      options.extensionFactories.filter(
+        (entry: unknown) => typeof entry === "function",
+      ),
+    ).toEqual([]);
+  });
+
+  it("strips declared nested tools from a read-only profile", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "subagent-readonly-"));
+    try {
+      mkdirSync(join(cwd, ".pi", "agents"), { recursive: true });
+      writeFileSync(
+        join(cwd, ".pi", "agents", "reviewer.md"),
+        "---\nname: reviewer\ntools: read, subagent, subagent_wait\npromptMode: replace\n---\nreview\n",
+        "utf8",
+      );
+      vi.mocked(createAgentSession).mockResolvedValue({
+        session: makeSession("ok"),
+      } as never);
+      const { pi, tools } = makePi();
+      pi.getActiveTools.mockReturnValue([
+        "read",
+        "grep",
+        "find",
+        "ls",
+        "bash",
+        "subagent",
+        "subagent_wait",
+      ]);
+      const runtime = registerSubagent(pi as never);
+
+      await call(
+        tools[0],
+        {
+          action: "run",
+          agent: "reviewer",
+          task: "review it",
+          background: false,
+        },
+        makeCtx({ cwd }),
+      );
+
+      const run = runtime.readState().runs[0];
+      expect(run?.tools).toEqual(["read"]);
+      expect(run?.scope).toBe("read-only");
+      const options = loaderOptions.at(-1);
+      expect(
+        options.extensionFactories.filter(
+          (entry: unknown) => typeof entry === "function",
+        ),
+      ).toEqual([]);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps nested delegation out of a write-capable run when the parent does not expose it", async () => {
+    vi.mocked(createAgentSession).mockResolvedValue({
+      session: makeSession("ok"),
+    } as never);
+    const { pi, tools } = makePi();
+    const runtime = registerSubagent(pi as never);
+
+    await call(
+      tools[0],
+      {
+        action: "run",
+        agent: "general",
+        task: "try nested",
+        background: false,
+      },
+      makeCtx(),
+    );
+
+    const run = runtime.readState().runs[0];
+    expect(run?.tools).toEqual(["read", "bash"]);
+    const options = loaderOptions.at(-1);
+    expect(
+      options.extensionFactories.filter(
+        (entry: unknown) => typeof entry === "function",
+      ),
+    ).toEqual([]);
+  });
+
+  it("treats a write-capable profile as read-only when caller tools leave only read access", async () => {
+    vi.mocked(createAgentSession).mockResolvedValue({
+      session: makeSession("ok"),
+    } as never);
+    const { pi, tools } = makePi();
+    pi.getActiveTools.mockReturnValue([
+      "read",
+      "grep",
+      "find",
+      "ls",
+      "subagent",
+      "subagent_wait",
+    ]);
+    const runtime = registerSubagent(pi as never);
+
+    await call(
+      tools[0],
+      {
+        action: "run",
+        agent: "general",
+        task: "inspect",
+        background: false,
+      },
+      makeCtx(),
+    );
+
+    const run = runtime.readState().runs[0];
+    expect(run?.tools).toEqual(["read", "grep", "find", "ls"]);
+    expect(run?.scope).toBe("read-only");
+    const options = loaderOptions.at(-1);
+    expect(
+      options.extensionFactories.filter(
+        (entry: unknown) => typeof entry === "function",
+      ),
+    ).toEqual([]);
   });
 
   it("lets a child delegate a nested run tracked under the parent run", async () => {
@@ -1801,6 +2075,12 @@ describe("run metadata and nested delegation", () => {
       return { session };
     }) as never);
     const { pi, tools } = makePi();
+    pi.getActiveTools.mockReturnValue([
+      "read",
+      "bash",
+      "subagent",
+      "subagent_wait",
+    ]);
     const runtime = registerSubagent(pi as never);
 
     const started = await call(
@@ -1817,6 +2097,9 @@ describe("run metadata and nested delegation", () => {
       expect(vi.mocked(createAgentSession)).toHaveBeenCalledTimes(1),
     );
     const parentRunId = started.structuredContent.runId as string;
+    expect(
+      runtime.readState().runs.find((run) => run.runId === parentRunId)?.tools,
+    ).toEqual(["read", "bash", "subagent", "subagent_wait"]);
     const options = loaderOptions.at(-1);
     const nestedFactory = options.extensionFactories.find(
       (entry: unknown) => typeof entry === "function",
@@ -1826,7 +2109,12 @@ describe("run metadata and nested delegation", () => {
     const childTools: any[] = [];
     const childPi = {
       registerTool: vi.fn((tool: any) => childTools.push(tool)),
-      getActiveTools: vi.fn(() => ["read", "bash"]),
+      getActiveTools: vi.fn(() => [
+        "read",
+        "bash",
+        "subagent",
+        "subagent_wait",
+      ]),
       getAllTools: vi.fn(() => [{ name: "read" }]),
       sendMessage: vi.fn(),
     };
@@ -1901,6 +2189,12 @@ describe("run metadata and nested delegation", () => {
       return { session: boot === 1 ? parentSession : childSession };
     }) as never);
     const { pi, tools } = makePi();
+    pi.getActiveTools.mockReturnValue([
+      "read",
+      "bash",
+      "subagent",
+      "subagent_wait",
+    ]);
     const runtime = registerSubagent(pi as never);
     const started = await call(
       tools[0],
@@ -1925,7 +2219,12 @@ describe("run metadata and nested delegation", () => {
     const childTools: any[] = [];
     const childPi = {
       registerTool: vi.fn((tool: any) => childTools.push(tool)),
-      getActiveTools: vi.fn(() => ["read", "bash"]),
+      getActiveTools: vi.fn(() => [
+        "read",
+        "bash",
+        "subagent",
+        "subagent_wait",
+      ]),
       getAllTools: vi.fn(() => [{ name: "read" }]),
       sendMessage: vi.fn(),
     };
@@ -1984,6 +2283,12 @@ describe("run metadata and nested delegation", () => {
       return { session: makeSession("nested retry ok") };
     }) as never);
     const { pi, tools } = makePi();
+    pi.getActiveTools.mockReturnValue([
+      "read",
+      "bash",
+      "subagent",
+      "subagent_wait",
+    ]);
     const runtime = registerSubagent(pi as never);
     const started = await call(
       tools[0],
@@ -2007,7 +2312,12 @@ describe("run metadata and nested delegation", () => {
     const childTools: any[] = [];
     const childPi = {
       registerTool: vi.fn((tool: any) => childTools.push(tool)),
-      getActiveTools: vi.fn(() => ["read", "bash"]),
+      getActiveTools: vi.fn(() => [
+        "read",
+        "bash",
+        "subagent",
+        "subagent_wait",
+      ]),
       getAllTools: vi.fn(() => [{ name: "read" }]),
       sendMessage: vi.fn(),
     };

@@ -8,7 +8,7 @@
 # Usage: ./install-extension-clis.sh [--force|--update]
 #
 # Covered CLIs (and the extensions that use them):
-#   codex       extensions/codex-web-search, codex-plan-limits, cc-switch (brew cask)
+#   codex       extensions/codex-web-search, codex-plan-limits
 #   qmd         extensions/qmd-search (npm)
 #   plannotator extensions/plannotator-auto
 #   gh          extensions/librarian, extensions/review

@@ -2,7 +2,7 @@
  * 子会话的 provider 注册转交。
  *
  * pi-kit 的子会话（subagent、btw）都用 `noExtensions: true` 建：扩展发现被关掉，
- * 于是「只由扩展注册的 provider」在子会话里不存在注册。cc-switch 的本地网关就是这样
+ * 于是「只由扩展注册的 provider」在子会话里不存在注册。本地网关类扩展注册的就是这样
  * 一个 provider，子会话继承到的只是父会话的 model 对象，认证查询会直接报
  * `No API key found for "<provider>"`。
  *

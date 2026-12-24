@@ -33,7 +33,6 @@
       "./extensions/btw",
       "./extensions/tools_intercepted",
       "./extensions/qmd-search",
-      "./extensions/cc-switch",
       "./extensions/confluence",
       "./extensions/query-notes-log",
       "./extensions/subagent",

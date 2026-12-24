@@ -7,7 +7,7 @@
 # them globally:
 #   - local plugins are symlinked into ~/.agents/pi-plugins
 #   - every valid library plugin is linked into ~/.pi/agent/extensions
-#   - shared helpers, auto-trust-work and cc-switch are bootstrapped globally
+#   - shared helpers and auto-trust-work are bootstrapped globally
 #   - use --project to install only for the current project
 #
 # Because library plugins are global, every repo (including a brand-new one)
@@ -247,7 +247,7 @@ install_plugin_dependencies() {
 
 is_bootstrap_global_entry() {
     local name="$1"
-    [ "$name" = "shared" ] || [ "$name" = "auto-trust-work" ] || [ "$name" = "cc-switch" ]
+    [ "$name" = "shared" ] || [ "$name" = "auto-trust-work" ]
 }
 
 # Installed in the library but not autoloaded globally by default. This keeps
@@ -402,11 +402,6 @@ if [ "$SCOPE" = "library" ]; then
     echo "Bootstrapping global extensions..."
     prune_legacy_plugin_toggle_symlink
     install_symlink "$EXTENSIONS_DIR/auto-trust-work" "auto-trust-work" "$GLOBAL_EXTENSION_DIR"
-    # cc-switch is a pure global resource (localhost proxy + global model
-    # catalog) with no per-project state. Loading it globally keeps its
-    # provider — and any saved model pointing at it — resolvable in every
-    # project, including first-time projects.
-    install_symlink "$EXTENSIONS_DIR/cc-switch" "cc-switch" "$GLOBAL_EXTENSION_DIR"
     install_shared_symlink "$HOME/.pi/agent"
     install_shared_symlink "$GLOBAL_EXTENSION_DIR"
     prune_broken_plugin_symlinks "$GLOBAL_EXTENSION_DIR"

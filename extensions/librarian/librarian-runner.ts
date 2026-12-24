@@ -210,7 +210,7 @@ export function buildLibrarianSubagentArgs(input: {
  * 去掉子进程启动时的 `enabledModels` 校验噪音。
  *
  * 子进程跑在 `--no-extensions` 下，settings 里的模型所属 provider 由父会话的扩展
- * 注册（cc-switch 这类），子进程看不到，于是每次 spawn 都会打一行
+ * 注册（本地网关类扩展），子进程看不到，于是每次 spawn 都会打一行
  * `Warning: No models match pattern "..."`。这些行会把真正的 `Error:` 埋掉，
  * 实测一次失败里 1426 字全是这种警告。
  */

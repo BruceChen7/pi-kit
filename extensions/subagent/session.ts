@@ -53,7 +53,7 @@ export type BootChildInput = {
   extraExtensionFactories?: readonly ExtensionFactory[];
   modelRegistry?: ModelRegistryLike;
   /**
-   * 父会话里由扩展注册的 provider 配置（cc-switch 这类本地网关就在其中）。
+   * 父会话里由扩展注册的 provider 配置（本地网关就在其中）。
    * 子会话不加载扩展，拿不到这些注册，模型认证会以
    * `No API key found for "<provider>"` 失败，所以由 Shell 从父会话的
    * ModelRegistry 取出来传进来。

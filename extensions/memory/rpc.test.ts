@@ -6,46 +6,120 @@ import { createSidecarRpc, MemoryRpcError } from "./rpc.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
-  for (const dir of dirs.splice(0))
+  for (const dir of dirs.splice(0)) {
+    const runDir = path.join(dir, "run");
+    try {
+      for (const name of fs.readdirSync(runDir)) {
+        if (!name.startsWith("embed-server-") || !name.endsWith(".json"))
+          continue;
+        try {
+          const info = JSON.parse(
+            fs.readFileSync(path.join(runDir, name), "utf8"),
+          );
+          if (typeof info.pid === "number") process.kill(info.pid, "SIGTERM");
+        } catch {}
+      }
+    } catch {}
     fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-function fakeClient(body: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-mem-client-"));
+function tempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-mem-direct-"));
   dirs.push(dir);
-  const script = path.join(dir, "memory-worker");
-  fs.writeFileSync(script, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+  return dir;
+}
+
+function fakeEmbed(): string {
+  const dir = tempDir();
+  const script = path.join(dir, "embed");
+  fs.writeFileSync(
+    script,
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const http = require("node:http");
+const socketPath = process.env.PI_EMBED_SERVER_SOCKET_PATH;
+const infoPath = process.env.PI_EMBED_SERVER_INFO_PATH;
+const token = process.env.PI_EMBED_SERVER_TOKEN;
+let busyOnce = false;
+const server = http.createServer((req, res) => {
+  if (req.headers.authorization !== "Bearer " + token) {
+    res.statusCode = 403;
+    res.end(JSON.stringify({ ok: false, code: "forbidden", message: "forbidden" }));
+    return;
+  }
+  if (req.method === "GET" && req.url === "/health") {
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, pid: process.pid }));
+    return;
+  }
+  if (req.method === "POST" && req.url === "/memory") {
+    let raw = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => { raw += chunk; });
+    req.on("end", () => {
+      const request = JSON.parse(raw);
+      if (request.method === "fail") {
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: false, code: "conflict", message: "stale base_hash" }));
+        return;
+      }
+      if (request.method === "busy-once" && !busyOnce) {
+        busyOnce = true;
+        res.statusCode = 503;
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: false, code: "busy", message: "memory busy" }));
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ ok: true, result: { method: request.method, params: request.params, pid: process.pid } }));
+    });
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+});
+server.listen(socketPath, () => {
+  fs.writeFileSync(infoPath, JSON.stringify({
+    pid: process.pid,
+    socketPath,
+    token,
+    modelId: "Xenova/multilingual-e5-small",
+    dim: 384,
+    modelRoot: process.env.PI_EMBED_SERVER_MODEL_ROOT,
+    startedAt: String(Date.now()),
+  }));
+});
+process.on("SIGTERM", () => server.close(() => process.exit(0)));
+`,
+    { mode: 0o755 },
+  );
   return script;
 }
 
-const echoClient = () =>
-  fakeClient(`
-let buffer = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buffer += chunk;
-  while (true) {
-    const index = buffer.indexOf("\\n");
-    if (index < 0) break;
-    const line = buffer.slice(0, index).trim();
-    buffer = buffer.slice(index + 1);
-    if (!line) continue;
-    const req = JSON.parse(line);
-    if (req.method === "fail") {
-      process.stdout.write(JSON.stringify({ id: req.id, ok: false, code: "conflict", message: "stale base_hash" }) + "\\n");
-    } else {
-      process.stdout.write(JSON.stringify({ id: req.id, ok: true, result: { method: req.method, params: req.params, pid: process.pid } }) + "\\n");
-    }
-  }
-});
-`);
+function rpcEnv(
+  dir: string,
+  embed: string,
+): Record<string, string | undefined> {
+  return {
+    ...process.env,
+    PI_MEMORY_DIR: dir,
+    PI_MEMORY_MODEL_DIR: path.join(dir, "models"),
+    PI_MEMORY_RUN_DIR: path.join(dir, "run"),
+    PI_EMBED_SERVER_BIN: embed,
+    PI_MEMORY_EMBED_SERVER_START_TIMEOUT_MS: "5000",
+  };
+}
 
-describe("sidecar memory RPC client", () => {
-  it("proxies calls through one persistent memory-worker process and matches ids", async () => {
-    const bin = echoClient();
+describe("sidecar memory RPC direct UDS client", () => {
+  it("spawns embed lazily and serves concurrent calls over the sidecar", async () => {
+    const dir = tempDir();
     const rpc = createSidecarRpc({
-      env: { ...process.env, PI_MEMORY_WORKER_BIN: bin },
-      homedir: os.homedir(),
+      env: rpcEnv(dir, fakeEmbed()),
+      homedir: dir,
     });
     try {
       const [hot, section] = await Promise.all([
@@ -63,18 +137,29 @@ describe("sidecar memory RPC client", () => {
         params: { id: 7 },
       });
       expect(section.pid).toBe(hot.pid);
+      const runDir = path.join(dir, "run");
+      const infoName = fs
+        .readdirSync(runDir)
+        .find(
+          (name) => name.startsWith("embed-server-") && name.endsWith(".json"),
+        );
+      expect(infoName).toBeDefined();
+      expect(fs.existsSync(path.join(runDir, `${infoName}.lock`))).toBe(false);
     } finally {
       rpc.close?.();
     }
   });
 
-  it("surfaces client error envelopes as MemoryRpcError", async () => {
-    const bin = echoClient();
+  it("retries busy responses and surfaces error envelopes", async () => {
+    const dir = tempDir();
     const rpc = createSidecarRpc({
-      env: { ...process.env, PI_MEMORY_WORKER_BIN: bin },
-      homedir: os.homedir(),
+      env: rpcEnv(dir, fakeEmbed()),
+      homedir: dir,
     });
     try {
+      await expect(rpc.call("busy-once", {})).resolves.toMatchObject({
+        method: "busy-once",
+      });
       await expect(rpc.call("fail", {})).rejects.toMatchObject({
         code: "conflict",
         message: "stale base_hash",
@@ -85,18 +170,22 @@ describe("sidecar memory RPC client", () => {
     }
   });
 
-  it("fails unavailable when the client binary is missing", async () => {
+  it("fails unavailable when the embed binary is missing", async () => {
+    const dir = tempDir();
     const rpc = createSidecarRpc({
       env: {
         ...process.env,
-        PI_MEMORY_WORKER_BIN: "/nonexistent/memory-worker",
+        PI_MEMORY_DIR: dir,
+        PI_MEMORY_MODEL_DIR: path.join(dir, "models"),
+        PI_MEMORY_RUN_DIR: path.join(dir, "run"),
         PI_EMBED_SERVER_BIN: "/nonexistent/embed",
+        PI_MEMORY_WORKER_BIN: "/nonexistent/memory-worker",
       },
-      homedir: "/nonexistent-home",
+      homedir: dir,
     });
     await expect(rpc.call("ext.hot", {})).rejects.toMatchObject({
       code: "unavailable",
-      message: expect.stringContaining("memory-worker binary not found"),
+      message: expect.stringContaining("embed binary not found"),
     });
   });
 });

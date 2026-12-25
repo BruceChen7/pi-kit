@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SheetThread } from "./client.js";
 import { DEFAULT_URL, readSheetConfig, writeSheetConfig } from "./config.js";
 import { createSheetExtension } from "./index.js";
+import { defaultLeasePath } from "./lease.js";
+import { readDesignOwner, recordDesignOwner } from "./owner.js";
 
 const tempDirs: string[] = [];
 
@@ -87,7 +89,11 @@ function sheetServer(
 function harness(
   configFile: string,
   fetchImpl: typeof fetch,
-  options: { now?: () => number } = {},
+  options: {
+    now?: () => number;
+    sessionId?: string;
+    entries?: readonly unknown[];
+  } = {},
 ) {
   const commands = new Map<string, any>();
   const events = new Map<string, (...args: any[]) => unknown>();
@@ -121,9 +127,17 @@ function harness(
   const ctx = {
     ui: { notify, setStatus },
     isIdle: () => idle,
+    cwd: "/tmp/sheet-test",
+    sessionManager: {
+      getSessionId: () => options.sessionId ?? "session-test",
+      getEntries: () => options.entries ?? [],
+    },
   };
+  const ownerDir = path.join(path.dirname(configFile), "sheet-owners");
   createSheetExtension({
     configPath: () => configFile,
+    leaseDir: () => path.dirname(configFile),
+    ownerDir: () => ownerDir,
     fetchImpl,
     schedule,
     env: {},
@@ -138,6 +152,7 @@ function harness(
     setStatus,
     scheduled,
     ctx,
+    ownerDir,
     setIdle: (value: boolean) => {
       idle = value;
     },
@@ -421,6 +436,371 @@ describe("sheet inbox polling", () => {
     expect(h.setStatus).toHaveBeenLastCalledWith(
       "sheet",
       "sheet inbox on · 1 designs",
+    );
+  });
+
+  it("lets only one live session dispatch assignments and hands off on shutdown", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const usage: Usage = {
+      designs: [{ id: "design_1", name: "Collect" }],
+      comments: { design_1: [assigned("comment_a")] },
+    };
+    const server = sheetServer(usage);
+    const leader = harness(file, server.fetchImpl);
+
+    await startSession(leader);
+    expect(leader.sendUserMessage).toHaveBeenCalledTimes(1);
+    const callsAfterLeader = server.calls.length;
+
+    const standby = harness(file, server.fetchImpl);
+    await startSession(standby);
+    expect(standby.sendUserMessage).not.toHaveBeenCalled();
+    expect(standby.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · standby",
+    );
+    expect(server.calls).toHaveLength(callsAfterLeader);
+
+    await runNextTick(standby);
+    expect(standby.sendUserMessage).not.toHaveBeenCalled();
+    expect(server.calls).toHaveLength(callsAfterLeader);
+
+    leader.events.get("session_shutdown")?.({}, leader.ctx);
+    await runNextTick(standby);
+
+    expect(standby.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(String(standby.sendUserMessage.mock.calls[0]?.[0])).toContain(
+      "comment_a",
+    );
+    expect(standby.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · 1 designs",
+    );
+  });
+
+  it("takes over an expired lease left by another session", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const leasePath = defaultLeasePath(
+      path.dirname(file),
+      "http://127.0.0.1:4100/mcp",
+    );
+    fs.mkdirSync(path.dirname(leasePath), { recursive: true });
+    fs.writeFileSync(
+      leasePath,
+      `${JSON.stringify({
+        token: "expired",
+        pid: process.pid,
+        heartbeatAt: 1,
+      })}\n`,
+    );
+    const server = sheetServer({
+      designs: [{ id: "design_1" }],
+      comments: { design_1: [assigned("comment_a")] },
+    });
+    const h = harness(file, server.fetchImpl);
+
+    await startSession(h);
+
+    expect(h.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(h.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · 1 designs",
+    );
+    expect(JSON.parse(fs.readFileSync(leasePath, "utf8")).token).not.toBe(
+      "expired",
+    );
+  });
+
+  it("drops to standby without polling when its lease is replaced", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const leasePath = defaultLeasePath(
+      path.dirname(file),
+      "http://127.0.0.1:4100/mcp",
+    );
+    const server = sheetServer({
+      designs: [{ id: "design_1" }],
+      comments: { design_1: [assigned("comment_a")] },
+    });
+    const h = harness(file, server.fetchImpl);
+    await startSession(h);
+    expect(h.sendUserMessage).toHaveBeenCalledTimes(1);
+    const callsBefore = server.calls.length;
+
+    fs.writeFileSync(
+      leasePath,
+      `${JSON.stringify({
+        token: "other-session",
+        pid: process.pid,
+        heartbeatAt: Date.now(),
+      })}\n`,
+    );
+    await runNextTick(h);
+
+    expect(server.calls).toHaveLength(callsBefore);
+    expect(h.sendUserMessage).toHaveBeenCalledTimes(1);
+    expect(h.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · standby",
+    );
+  });
+
+  it("does not send after its lease is replaced mid-poll", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const leasePath = defaultLeasePath(
+      path.dirname(file),
+      "http://127.0.0.1:4100/mcp",
+    );
+    const server = sheetServer({
+      designs: [{ id: "design_1" }],
+      comments: { design_1: [assigned("comment_a")] },
+    });
+    let replaced = false;
+    const fetchImpl = (async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const body = JSON.parse(String(init?.body)) as {
+        params: { name: string };
+      };
+      const response = await server.fetchImpl(input, init);
+      if (!replaced && body.params.name === "listComments") {
+        replaced = true;
+        fs.writeFileSync(
+          leasePath,
+          `${JSON.stringify({
+            token: "other-session",
+            pid: process.pid,
+            heartbeatAt: Date.now(),
+          })}\n`,
+        );
+      }
+      return response;
+    }) as typeof fetch;
+    const h = harness(file, fetchImpl);
+
+    await startSession(h);
+
+    expect(replaced).toBe(true);
+    expect(h.sendUserMessage).not.toHaveBeenCalled();
+    expect(h.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · standby",
+    );
+  });
+
+  it("retries renewal while a takeover guard is busy", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const leasePath = defaultLeasePath(
+      path.dirname(file),
+      "http://127.0.0.1:4100/mcp",
+    );
+    const server = sheetServer({
+      designs: [{ id: "design_1" }],
+      comments: { design_1: [assigned("comment_a")] },
+    });
+    const h = harness(file, server.fetchImpl);
+    await startSession(h);
+    const callsBefore = server.calls.length;
+
+    fs.writeFileSync(
+      `${leasePath}.takeover`,
+      `${JSON.stringify({
+        token: "busy-guard",
+        pid: process.pid,
+        at: Date.now(),
+      })}\n`,
+    );
+    await runNextTick(h);
+
+    expect(server.calls).toHaveLength(callsBefore);
+    expect(h.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · 1 designs",
+    );
+
+    fs.unlinkSync(`${leasePath}.takeover`);
+    await runNextTick(h);
+    expect(server.calls.length).toBeGreaterThan(callsBefore);
+  });
+
+  it("releases the old URL lease and acquires the new one on inbox restart", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const server = sheetServer({
+      designs: [{ id: "design_1" }],
+      comments: {},
+    });
+    const h = harness(file, server.fetchImpl);
+    await startSession(h);
+    const leaseDir = path.dirname(file);
+    const oldLease = defaultLeasePath(leaseDir, "http://127.0.0.1:4100/mcp");
+    expect(fs.existsSync(oldLease)).toBe(true);
+
+    writeInboxConfig(file, { url: "http://127.0.0.1:4101/mcp" });
+    await h.commands.get("sheet").handler("inbox on", h.ctx);
+    await settle();
+
+    const newLease = defaultLeasePath(leaseDir, "http://127.0.0.1:4101/mcp");
+    expect(fs.existsSync(oldLease)).toBe(false);
+    expect(fs.existsSync(newLease)).toBe(true);
+  });
+
+  it("routes each design to the Pi session that authored it", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const ownerDir = path.join(path.dirname(file), "sheet-owners");
+    const url = "http://127.0.0.1:4100/mcp";
+    recordDesignOwner(ownerDir, url, {
+      designId: "design_owned",
+      sessionId: "session-owner",
+      recordedAt: 1_000,
+    });
+    const server = sheetServer({
+      designs: [
+        { id: "design_owned", name: "Owned" },
+        { id: "design_unowned", name: "Unowned" },
+      ],
+      comments: {
+        design_owned: [assigned("comment_owned")],
+        design_unowned: [assigned("comment_unowned")],
+      },
+    });
+
+    const fallback = harness(file, server.fetchImpl, {
+      sessionId: "session-fallback",
+    });
+    await startSession(fallback);
+    expect(fallback.sendUserMessage).toHaveBeenCalledTimes(1);
+    const fallbackMessage = String(fallback.sendUserMessage.mock.calls[0]?.[0]);
+    expect(fallbackMessage).toContain("design_unowned");
+    expect(fallbackMessage).not.toContain("design_owned");
+
+    const owner = harness(file, server.fetchImpl, {
+      sessionId: "session-owner",
+    });
+    await startSession(owner);
+    expect(owner.sendUserMessage).toHaveBeenCalledTimes(1);
+    const ownerMessage = String(owner.sendUserMessage.mock.calls[0]?.[0]);
+    expect(ownerMessage).toContain("design_owned");
+    expect(ownerMessage).not.toContain("design_unowned");
+    expect(
+      server.calls.filter(
+        (call) =>
+          call.name === "listComments" && call.args.designId === "design_owned",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("records ownership from Sheet tool results and backfills transcripts", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const server = sheetServer({ designs: [], comments: {} });
+    const entries = [
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "call_1",
+              name: "mcp__sheet__createDesign",
+              arguments: { name: "Prototype" },
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "mcp__sheet__createDesign",
+          content: [{ type: "text", text: '{"id":"design_owner"}' }],
+          isError: false,
+        },
+      },
+    ];
+    const h = harness(file, server.fetchImpl, {
+      sessionId: "session-a",
+      entries,
+    });
+
+    const onToolResult = h.events.get("tool_result");
+    onToolResult?.(
+      {
+        type: "tool_result",
+        toolName: "mcp__sheet__writeHtml",
+        toolCallId: "call_2",
+        input: { designId: "design_live", html: "<div/>" },
+        content: [],
+        isError: false,
+      },
+      h.ctx,
+    );
+    expect(
+      readDesignOwner(h.ownerDir, "http://127.0.0.1:4100/mcp", "design_live"),
+    ).toMatchObject({ sessionId: "session-a" });
+
+    await startSession(h);
+    expect(
+      readDesignOwner(h.ownerDir, "http://127.0.0.1:4100/mcp", "design_owner"),
+    ).toMatchObject({ sessionId: "session-a" });
+  });
+
+  it("backfilled ownership routes assignments only to the owner session", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const entries = [
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "call_1",
+              name: "mcp__sheet__createDesign",
+              arguments: { name: "Prototype" },
+            },
+          ],
+        },
+      },
+      {
+        type: "message",
+        message: {
+          role: "toolResult",
+          toolCallId: "call_1",
+          toolName: "mcp__sheet__createDesign",
+          content: [{ type: "text", text: '{"id":"design_owner"}' }],
+          isError: false,
+        },
+      },
+    ];
+    const server = sheetServer({
+      designs: [{ id: "design_owner" }],
+      comments: { design_owner: [assigned("comment_a")] },
+    });
+    const owner = harness(file, server.fetchImpl, {
+      sessionId: "session-a",
+      entries,
+    });
+    await startSession(owner);
+    expect(owner.sendUserMessage).toHaveBeenCalledTimes(1);
+
+    const other = harness(file, server.fetchImpl, {
+      sessionId: "session-b",
+    });
+    await startSession(other);
+    expect(other.sendUserMessage).not.toHaveBeenCalled();
+    expect(other.setStatus).toHaveBeenLastCalledWith(
+      "sheet",
+      "sheet inbox on · standby",
     );
   });
 

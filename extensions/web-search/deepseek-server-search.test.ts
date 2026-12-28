@@ -1,14 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyDeepSeekStreamEvent,
   buildSearchRequestBody,
   collectSources,
   createDeepSeekStreamState,
   type DeepSeekStreamState,
-  formatSources,
-  parseDeepSeekErrorMessage,
-  toFallbackSources,
-} from "./search.ts";
+  runDeepSeekWebSearch,
+  toWebSearchSources,
+} from "./deepseek-server-search.js";
 
 const applyAll = (
   payloads: string[],
@@ -24,6 +23,19 @@ const searchBlock = (entries: Array<Record<string, unknown>>) =>
     type: "content_block_start",
     content_block: { type: "web_search_tool_result", content: entries },
   });
+
+const SSE = [
+  'data: {"type":"message_start","message":{"model":"deepseek-v4-flash","usage":{"input_tokens":11}}}',
+  "",
+  'data: {"type":"content_block_start","content_block":{"type":"web_search_tool_result","content":[{"type":"web_search_result","title":"Node.js releases","url":"https://nodejs.org/en/about/previous-releases","page_age":"3 days"}]}}',
+  "",
+  'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Node 24 is the current LTS."}}',
+  "",
+  'data: {"type":"message_delta","usage":{"output_tokens":7}}',
+  "",
+  "data: [DONE]",
+  "",
+].join("\n");
 
 describe("applyDeepSeekStreamEvent", () => {
   it("collects model, tokens, answer text, and sources from one stream", () => {
@@ -117,9 +129,9 @@ describe("collectSources", () => {
   });
 });
 
-describe("toFallbackSources", () => {
+describe("toWebSearchSources", () => {
   it("drops empty urls, caps the list, and keeps titles usable", () => {
-    const sources = toFallbackSources(
+    const sources = toWebSearchSources(
       [
         { title: "  ", url: "https://a.example" },
         { title: "Two", url: "https://b.example" },
@@ -150,32 +162,51 @@ describe("buildSearchRequestBody", () => {
   });
 });
 
-describe("formatSources", () => {
-  it("renders a markdown link list and stays empty when there is nothing", () => {
-    expect(formatSources([])).toBe("");
-    expect(
-      formatSources([
-        { title: "Docs", url: "https://a.example", pageAge: null },
-      ]),
-    ).toContain("1. [Docs](https://a.example)");
-  });
-});
-
-describe("parseDeepSeekErrorMessage", () => {
-  it("reads the API error message", () => {
-    expect(
-      parseDeepSeekErrorMessage(
-        '{"error":{"message":"Insufficient Balance (request_id: abc)"}}',
+describe("runDeepSeekWebSearch", () => {
+  it("streams server-side search results from the Anthropic endpoint", async () => {
+    const fetchImpl = vi.fn(async () =>
+      Promise.resolve(
+        new Response(SSE, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        }),
       ),
-    ).toBe("Insufficient Balance (request_id: abc)");
+    );
+
+    const result = await runDeepSeekWebSearch({
+      apiKey: "test-key",
+      params: { query: "latest node lts" },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(result.answerParts).toEqual(["Node 24 is the current LTS."]);
+    expect(result.sources).toHaveLength(1);
+    expect(result.tokens).toBe(18);
+    const [, init] = fetchImpl.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(init.method).toBe("POST");
+    expect(String(init.body)).toContain('"stream":true');
+    expect(String(init.body)).toContain("web_search_20260209");
   });
 
-  it("returns undefined for empty, malformed, or message-less bodies", () => {
-    expect(parseDeepSeekErrorMessage("")).toBeUndefined();
-    expect(parseDeepSeekErrorMessage("not json")).toBeUndefined();
-    expect(
-      parseDeepSeekErrorMessage('{"error":{"message":"   "}}'),
-    ).toBeUndefined();
-    expect(parseDeepSeekErrorMessage('{"error":{}}')).toBeUndefined();
+  it("surfaces API error details", async () => {
+    const fetchImpl = vi.fn(async () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ error: { message: "Insufficient Balance" } }),
+          { status: 402, statusText: "Payment Required" },
+        ),
+      ),
+    );
+
+    await expect(
+      runDeepSeekWebSearch({
+        apiKey: "test-key",
+        params: { query: "q" },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/DeepSeek API 402: Insufficient Balance/);
   });
 });

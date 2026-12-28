@@ -33,6 +33,23 @@ describe("asModel", () => {
 });
 
 describe("normalizeSettings", () => {
+  it("defaults the provider to auto", () => {
+    expect(normalizeSettings({}).provider).toBe("auto");
+    expect(DEFAULT_WEB_SEARCH_SETTINGS.provider).toBe("auto");
+  });
+
+  it("persists a configured provider", () => {
+    expect(normalizeSettings({ provider: "opencli" }).provider).toBe("opencli");
+    expect(normalizeSettings({ provider: "deepseek" }).provider).toBe(
+      "deepseek",
+    );
+    expect(normalizeSettings({ provider: "codex" }).provider).toBe("codex");
+  });
+
+  it("falls back to auto for unknown providers", () => {
+    expect(normalizeSettings({ provider: "serpapi" }).provider).toBe("auto");
+  });
+
   it("defaults the Codex model to the bundled web-search default", () => {
     expect(normalizeSettings({}).codexModel).toBe(
       DEFAULT_WEB_SEARCH_SETTINGS.codexModel,
@@ -54,6 +71,12 @@ describe("normalizeSettings", () => {
 });
 
 describe("formatSettings", () => {
+  it("shows the configured provider", () => {
+    expect(formatSettings(DEFAULT_WEB_SEARCH_SETTINGS)).toContain(
+      "Provider: auto",
+    );
+  });
+
   it("shows the configured model", () => {
     expect(formatSettings(DEFAULT_WEB_SEARCH_SETTINGS)).toContain(
       `Model: ${DEFAULT_CODEX_WEB_SEARCH_MODEL}`,

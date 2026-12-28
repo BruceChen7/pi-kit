@@ -1,16 +1,18 @@
-// DeepSeek 的 Anthropic 兼容端点：HTTP 与 SSE 都在这一层，外面只拿纯数据。
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+  DEFAULT_DEEPSEEK_MODEL,
+  readDeepSeekError,
+} from "../shared/deepseek-api.ts";
 import { createLogger } from "../shared/logger.ts";
-import type { WebSearchFallbackSource } from "../shared/web-search-fallback.ts";
+import type { WebSearchSource } from "./types.js";
 
 const ANTHROPIC_BASE = "https://api.deepseek.com/anthropic";
 export const SEARCH_MODEL =
-  process.env.DEEPSEEK_SEARCH_MODEL || "deepseek-v4-flash";
+  process.env.DEEPSEEK_SEARCH_MODEL || DEFAULT_DEEPSEEK_MODEL;
 const DEFAULT_MAX_TOKENS = 1500;
 const REQUEST_TIMEOUT_MS = 60_000;
 const SERVER_TOOL_TYPE = "web_search_20260209";
 
-const log = createLogger("deepseek-search", { stderr: null });
+const log = createLogger("web-search-deepseek", { stderr: null });
 
 export type SearchSource = {
   title: string;
@@ -44,6 +46,7 @@ export type RunDeepSeekWebSearchOptions = {
   params: DeepSeekSearchParams;
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
+  fetchImpl?: typeof fetch;
 };
 
 export const createDeepSeekStreamState = (): DeepSeekStreamState => ({
@@ -54,38 +57,8 @@ export const createDeepSeekStreamState = (): DeepSeekStreamState => ({
   outputTokens: 0,
 });
 
-export const readErrorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object";
-
-export const resolveDeepSeekApiKey = async (
-  ctx: ExtensionContext,
-): Promise<string> => {
-  const key = await ctx.modelRegistry.getApiKeyForProvider("deepseek");
-  if (key) {
-    log.debug("resolved DeepSeek API key from model registry");
-    return key;
-  }
-
-  const anthropicToken = process.env.ANTHROPIC_AUTH_TOKEN;
-  if (anthropicToken) {
-    log.debug("resolved DeepSeek API key from ANTHROPIC_AUTH_TOKEN fallback");
-    return anthropicToken;
-  }
-
-  const deepseekKey = process.env.DEEPSEEK_API_KEY;
-  if (deepseekKey) {
-    log.debug("resolved DeepSeek API key from DEEPSEEK_API_KEY fallback");
-    return deepseekKey;
-  }
-
-  log.warn("DeepSeek API key not found");
-  throw new Error(
-    "No DeepSeek API key found. Run /login in pi and select DeepSeek, or set DEEPSEEK_API_KEY.",
-  );
-};
 
 const getAbortSignal = (signal?: AbortSignal): AbortSignal => {
   const timeoutSignal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
@@ -117,10 +90,6 @@ export const collectSources = (block: unknown): SearchSource[] => {
   return sources;
 };
 
-/**
- * 一条 SSE `data:` 载荷进来，出一条新状态。
- * 畸形事件按原样跳过：搜索结果比一次解析失败重要。
- */
 export const applyDeepSeekStreamEvent = (
   state: DeepSeekStreamState,
   payload: string,
@@ -213,53 +182,10 @@ export const buildSearchRequestBody = (
   tools: [buildSearchTool(params)],
 });
 
-/**
- * DeepSeek 的错误体不一定能解析：代理、编码、空体都会让 JSON 解析失败。
- * 这里永远给出一个非空的原因，否则兜底会退化成一个没有信息的 402。
- */
-export const parseDeepSeekErrorMessage = (text: string): string | undefined => {
-  try {
-    const payload = JSON.parse(text) as { error?: { message?: unknown } };
-    const message = payload.error?.message;
-    return typeof message === "string" && message.trim()
-      ? message.trim()
-      : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-export const readDeepSeekError = async (
-  response: Response,
-): Promise<string> => {
-  const text = await response.text().catch(() => "");
-  return (
-    parseDeepSeekErrorMessage(text) ||
-    response.statusText ||
-    text.slice(0, 200) ||
-    "no detail in the response"
-  );
-};
-
-export const formatSources = (sources: SearchSource[]): string => {
-  if (sources.length === 0) {
-    return "";
-  }
-
-  return [
-    "",
-    "Links:",
-    ...sources.map(
-      (source, index) =>
-        `${index + 1}. [${source.title}](${source.url})${source.pageAge ? ` (${source.pageAge})` : ""}`,
-    ),
-  ].join("\n");
-};
-
-export const toFallbackSources = (
+export const toWebSearchSources = (
   sources: SearchSource[],
   maxSources: number,
-): WebSearchFallbackSource[] =>
+): WebSearchSource[] =>
   sources
     .filter((source) => source.url.length > 0)
     .slice(0, Math.max(1, maxSources))
@@ -274,6 +200,7 @@ export const runDeepSeekWebSearch = async (
 ): Promise<DeepSeekSearchResult> => {
   const { apiKey, params, signal, onProgress } = options;
   const body = buildSearchRequestBody(params);
+  const fetchImpl = options.fetchImpl ?? fetch;
 
   log.info("DeepSeek Anthropic search request started", {
     model: body.model,
@@ -282,7 +209,7 @@ export const runDeepSeekWebSearch = async (
   });
 
   const startedAt = Date.now();
-  const response = await fetch(`${ANTHROPIC_BASE}/v1/messages`, {
+  const response = await fetchImpl(`${ANTHROPIC_BASE}/v1/messages`, {
     method: "POST",
     headers: {
       "x-api-key": apiKey,

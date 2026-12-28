@@ -1,9 +1,9 @@
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
-import type { WebSearchFallbackRequester } from "../shared/web-search-fallback.ts";
 
 export type SearchMode = "fast" | "deep";
 export type SearchFreshness = "cached" | "live";
 export type DefuddleMode = "off" | "direct" | "fallback" | "both";
+export type WebSearchProvider = "auto" | "opencli" | "deepseek" | "codex";
 export type CodexFailureKind =
   | "transport"
   | "auth"
@@ -84,6 +84,15 @@ export interface SearchFallbackProvenance {
   error?: string;
 }
 
+export interface OpenCliProvenance {
+  adapter: string;
+  attemptedAdapters: string[];
+  pagesAttempted: number;
+  pagesFetched: number;
+  summaryProvider: string;
+  freshnessTimeFilter?: string;
+}
+
 export interface CodexWebSearchDetails extends WebSearchProgressDetails {
   sourceCount: number;
   summary: string;
@@ -92,19 +101,21 @@ export interface CodexWebSearchDetails extends WebSearchProgressDetails {
   fullOutputPath?: string;
   retry?: RetryProvenance;
   defuddle?: DefuddleProvenance;
+  opencli?: OpenCliProvenance;
   deepseekFallback?: SearchFallbackProvenance;
   failure?: CodexFailureDetails;
 }
 
 export interface WebSearchSettings {
+  provider: WebSearchProvider;
   defaultMode: SearchMode;
   fastFreshness: SearchFreshness;
   deepFreshness: SearchFreshness;
   fastMaxSources: number;
   deepMaxSources: number;
   /**
-   * Codex model used for web search. Empty string inherits the model from the
-   * user's Codex config, which may not support the hosted web search tool.
+   * Codex model used when provider=codex. Empty string inherits the model from
+   * the user's Codex config, which may not support the hosted web search tool.
    */
   codexModel: string;
   defuddleMode: DefuddleMode;
@@ -168,5 +179,4 @@ export interface ExecuteCodexWebSearchOptions {
   defuddleRunner?: RunDefuddleCommand;
   settings?: WebSearchSettings;
   turnState?: WebSearchTurnState;
-  fallback?: WebSearchFallbackRequester;
 }

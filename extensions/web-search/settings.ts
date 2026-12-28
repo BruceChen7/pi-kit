@@ -7,6 +7,7 @@ import {
   DEFAULT_CODEX_WEB_SEARCH_MODEL,
   DEFAULT_DEEP_MAX_SOURCES,
   DEFAULT_FAST_MAX_SOURCES,
+  DEFAULT_WEB_SEARCH_PROVIDER,
   DEFUDDLE_TIMEOUT_MS,
   FAST_SEARCH_QUERY_BUDGET,
   FAST_SEARCH_TIMEOUT_MS,
@@ -20,10 +21,12 @@ import type {
   DefuddleMode,
   SearchFreshness,
   SearchMode,
+  WebSearchProvider,
   WebSearchSettings,
 } from "./types.js";
 
 export const DEFAULT_WEB_SEARCH_SETTINGS: WebSearchSettings = {
+  provider: DEFAULT_WEB_SEARCH_PROVIDER,
   defaultMode: "fast",
   fastFreshness: "cached",
   deepFreshness: "live",
@@ -42,7 +45,7 @@ export const SETTINGS_PATH = join(
   homedir(),
   ".pi",
   "agent",
-  "pi-codex-web-search.settings.json",
+  "pi-web-search.settings.json",
 );
 
 export async function loadSettings(
@@ -75,6 +78,9 @@ export async function saveSettings(
 
 export function formatSettings(settings: WebSearchSettings): string {
   return [
+    "Search provider:",
+    `  Provider: ${settings.provider}`,
+    "",
     "Search defaults:",
     `  Default mode: ${settings.defaultMode}`,
     `  Fast freshness: ${settings.fastFreshness}`,
@@ -106,6 +112,7 @@ export function formatCodexModel(model: string): string {
 export function normalizeSettings(value: unknown): WebSearchSettings {
   const candidate = value && typeof value === "object" ? value : {};
   const typedCandidate = candidate as {
+    provider?: unknown;
     defaultMode?: unknown;
     fastFreshness?: unknown;
     deepFreshness?: unknown;
@@ -127,6 +134,10 @@ export function normalizeSettings(value: unknown): WebSearchSettings {
   );
 
   return {
+    provider: asProvider(
+      typedCandidate.provider,
+      DEFAULT_WEB_SEARCH_SETTINGS.provider,
+    ),
     defaultMode: asMode(
       typedCandidate.defaultMode,
       DEFAULT_WEB_SEARCH_SETTINGS.defaultMode,
@@ -194,6 +205,18 @@ function formatDuration(value: number): string {
     return `${value / 1_000}s (${value} ms)`;
   }
   return `${value} ms`;
+}
+
+function asProvider(
+  value: unknown,
+  fallback: WebSearchProvider,
+): WebSearchProvider {
+  return value === "auto" ||
+    value === "opencli" ||
+    value === "deepseek" ||
+    value === "codex"
+    ? value
+    : fallback;
 }
 
 function asMode(value: unknown, fallback: SearchMode): SearchMode {

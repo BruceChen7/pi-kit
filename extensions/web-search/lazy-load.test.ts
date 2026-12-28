@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 const loads: number[] = [];
-vi.mock("./codex.js", () => {
+vi.mock("./web-search.js", () => {
   loads.push(performance.now());
   return {
-    executeCodexWebSearch: vi.fn(async () => ({
+    executeWebSearch: vi.fn(async () => ({
       content: [{ type: "text" as const, text: "lazy search result" }],
     })),
   };
@@ -21,17 +21,17 @@ type RegisteredTool = {
   ) => Promise<{ content: Array<{ text: string }> }>;
 };
 
-describe("codex-web-search lazy search pipeline", () => {
-  it("loads ./codex.js on the first tool call, once", async () => {
-    const { default: codexWebSearchExtension } = await import("./index.js");
+describe("web-search lazy search pipeline", () => {
+  it("loads ./web-search.js on the first tool call, once", async () => {
+    const { default: webSearchExtension } = await import("./index.js");
     const tools = new Map<string, RegisteredTool>();
     const pi = {
       on: vi.fn(),
       registerCommand: vi.fn(),
       registerTool: vi.fn((tool: RegisteredTool) => tools.set(tool.name, tool)),
     };
-    codexWebSearchExtension(
-      pi as unknown as Parameters<typeof codexWebSearchExtension>[0],
+    webSearchExtension(
+      pi as unknown as Parameters<typeof webSearchExtension>[0],
     );
 
     expect(loads).toHaveLength(0);

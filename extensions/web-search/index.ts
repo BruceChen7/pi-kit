@@ -5,8 +5,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { findDeepSeekApiKey } from "../shared/deepseek-api.ts";
 import { stringEnum } from "../shared/string-enum.ts";
-import { createWebSearchFallbackRequester } from "../shared/web-search-fallback.ts";
 import {
   MAX_ALLOWED_SOURCES,
   MAX_QUERY_BUDGET,
@@ -28,18 +28,23 @@ import type {
   CodexFailureDetails,
   CodexWebSearchDetails,
   DefuddleMode,
-  ExecuteCodexWebSearchOptions,
   RetryProvenance,
   SearchFreshness,
   SearchMode,
   WebSearchProgressDetails,
+  WebSearchProvider,
   WebSearchSettings,
   WebSearchTurnState,
 } from "./types.js";
+import type { ExecuteWebSearchOptions } from "./web-search.js";
 
 const SETTINGS_ARGUMENT_OPTIONS = [
   "status",
   "reset",
+  "provider auto",
+  "provider opencli",
+  "provider deepseek",
+  "provider codex",
   "default-mode fast",
   "default-mode deep",
   "fast-freshness cached",
@@ -61,9 +66,8 @@ const SETTINGS_ARGUMENT_OPTIONS = [
   "deep-query-budget 24",
 ] as const;
 
-export default function codexWebSearchExtension(pi: ExtensionAPI) {
+export default function webSearchExtension(pi: ExtensionAPI) {
   const turnState: WebSearchTurnState = { fastModeExhausted: false };
-  const fallback = createWebSearchFallbackRequester({ events: pi.events });
   const resetTurnState = (): void => {
     turnState.fastModeExhausted = false;
   };
@@ -76,7 +80,7 @@ export default function codexWebSearchExtension(pi: ExtensionAPI) {
     name: TOOL_NAME,
     label: "Web Search",
     description:
-      "Search the public web through the locally installed Codex CLI and return a concise summary with sources. Use fast mode for quick factual lookups and deep mode only when the user explicitly wants broader research. Freshness can be cached or live, with live preferred for clearly time-sensitive requests. Defuddle can be used for direct URL extraction and optional URL fallback behavior. Timeouts, budgets, Defuddle behavior, and per-mode defaults are configurable via /web-search-settings. Output is truncated to Pi's standard limits when needed. Requires `codex` to be installed and authenticated on this machine.",
+      "Search the public web and return a concise summary with sources. The default auto provider searches via the local OpenCLI browser bridge (Google, DuckDuckGo, Brave fallback), extracts page content with Defuddle or opencli web read, and summarizes with DeepSeek; URL-only queries use direct Defuddle/opencli extraction, and OpenCLI failures fall back to built-in DeepSeek server-side search. Set provider=codex to use the legacy Codex CLI path. Use fast mode for quick factual lookups and deep mode only when the user explicitly wants broader research. Freshness can be cached or live, with live preferred for clearly time-sensitive requests. Timeouts, provider behavior, and per-mode defaults are configurable via /web-search-settings. Output is truncated to Pi's standard limits when needed.",
     parameters: Type.Object({
       query: Type.String({ description: "What to search for on the web" }),
       maxSources: Type.Optional(
@@ -101,19 +105,25 @@ export default function codexWebSearchExtension(pi: ExtensionAPI) {
       ),
     }),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
-      const options: ExecuteCodexWebSearchOptions = {
+      const options: ExecuteWebSearchOptions = {
         cwd: ctx.cwd,
         settings: await loadSettings(),
         turnState,
-        fallback,
+        resolveDeepSeekApiKey: async () => {
+          const found = await findDeepSeekApiKey({
+            getApiKeyForProvider: (provider) =>
+              ctx.modelRegistry.getApiKeyForProvider(provider),
+            env: process.env,
+          });
+          return found?.apiKey;
+        },
       };
 
       if (signal) options.signal = signal;
       if (onUpdate) options.onUpdate = onUpdate;
 
-      // codex.ts is 59KB of search pipeline that only a real search needs.
-      const { executeCodexWebSearch } = await import("./codex.js");
-      return executeCodexWebSearch(params, options);
+      const { executeWebSearch } = await import("./web-search.js");
+      return executeWebSearch(params, options);
     },
     renderCall(args, theme) {
       let text = theme.fg("toolTitle", theme.bold("web_search "));
@@ -189,6 +199,10 @@ export default function codexWebSearchExtension(pi: ExtensionAPI) {
         text += theme.fg("warning", " (defuddle)");
       }
 
+      if (details.opencli) {
+        text += theme.fg("success", ` (opencli ${details.opencli.adapter})`);
+      }
+
       if (details.deepseekFallback) {
         text += theme.fg(
           details.deepseekFallback.error ? "warning" : "success",
@@ -227,21 +241,28 @@ export default function codexWebSearchExtension(pi: ExtensionAPI) {
         text += `\n${theme.fg("dim", details.failure.message)}`;
       }
       if (details.defuddle) {
-        text += `\n${theme.fg("warning", details.defuddle.directUrlQuery ? "Used Defuddle for direct URL extraction" : "Used Defuddle after Codex failed")}`;
+        text += `\n${theme.fg("warning", details.defuddle.directUrlQuery ? "Used Defuddle for direct URL extraction" : "Used Defuddle fallback")}`;
         text += `\n${theme.fg("dim", details.defuddle.reason)}`;
+      }
+      if (details.opencli) {
+        text += `\n${theme.fg("success", `OpenCLI search: ${details.opencli.adapter} (tried ${details.opencli.attemptedAdapters.join(", ")})`)}`;
+        text += `\n${theme.fg(
+          "dim",
+          `Pages fetched: ${details.opencli.pagesFetched}/${details.opencli.pagesAttempted}; summary: ${details.opencli.summaryProvider}${details.opencli.freshnessTimeFilter ? `; time filter: ${details.opencli.freshnessTimeFilter}` : ""}`,
+        )}`;
       }
       if (details.deepseekFallback) {
         const fallback = details.deepseekFallback;
         text += `\n${theme.fg(
           fallback.error ? "warning" : "success",
           fallback.error
-            ? `Tried the ${fallback.provider} fallback after Codex failed, it did not answer`
-            : `Answered by the ${fallback.provider} fallback after Codex failed`,
+            ? `Tried the ${fallback.provider} fallback, it did not answer`
+            : `Answered by the ${fallback.provider} fallback`,
         )}`;
         text += `\n${theme.fg("dim", fallback.error ?? fallback.reason)}`;
       }
       if (details.statusEvents.length > 0) {
-        text += `\n${theme.fg("muted", `Codex events (${details.statusEvents.length}):`)}`;
+        text += `\n${theme.fg("muted", `Search events (${details.statusEvents.length}):`)}`;
         for (const [index, status] of details.statusEvents.entries()) {
           text += `\n${theme.fg("dim", `  ${index + 1}. ${status}`)}`;
         }
@@ -313,6 +334,13 @@ async function handleSettingsCommand(
       case "reset": {
         const saved = await saveSettings(DEFAULT_WEB_SEARCH_SETTINGS);
         notify(ctx, `Web search settings reset.\n\n${formatSettings(saved)}`);
+        return;
+      }
+
+      case "provider": {
+        const provider = parseProvider(value);
+        const saved = await saveSettings({ ...settings, provider });
+        notify(ctx, `Web search provider updated to ${saved.provider}.`);
         return;
       }
 
@@ -462,6 +490,7 @@ async function openSettingsDialog(ctx: ExtensionCommandContext): Promise<void> {
       "Web search settings\nChoose a group. Saved values apply when the tool call omits overrides.",
       [
         "Show current settings",
+        `Search provider → ${settings.provider}`,
         `Search defaults → mode ${settings.defaultMode}, fast ${settings.fastFreshness}/${settings.fastMaxSources}, deep ${settings.deepFreshness}/${settings.deepMaxSources}`,
         `Codex runtime → model ${formatCodexModel(settings.codexModel)}`,
         `Defuddle behavior → ${settings.defuddleMode}`,
@@ -475,6 +504,11 @@ async function openSettingsDialog(ctx: ExtensionCommandContext): Promise<void> {
 
     if (choice === "Show current settings") {
       await handleSettingsCommand("status", ctx);
+      continue;
+    }
+
+    if (choice.startsWith("Search provider")) {
+      await openProviderSettingsDialog(ctx);
       continue;
     }
 
@@ -512,6 +546,30 @@ async function openSettingsDialog(ctx: ExtensionCommandContext): Promise<void> {
       await handleSettingsCommand("reset", ctx);
     }
   }
+}
+
+async function openProviderSettingsDialog(
+  ctx: ExtensionCommandContext,
+): Promise<void> {
+  const settings = await loadSettings();
+  const choice = await ctx.ui.select(
+    `Search provider\nCurrent: ${settings.provider}`,
+    [
+      "auto — OpenCLI search + DeepSeek summary, built-in DeepSeek search fallback",
+      "opencli — OpenCLI search + DeepSeek summary only",
+      "deepseek — built-in DeepSeek server-side search only",
+      "codex — legacy Codex CLI pipeline",
+    ],
+  );
+  if (!choice) return;
+  const provider: WebSearchProvider = choice.startsWith("opencli")
+    ? "opencli"
+    : choice.startsWith("deepseek")
+      ? "deepseek"
+      : choice.startsWith("codex")
+        ? "codex"
+        : "auto";
+  await handleSettingsCommand(`provider ${provider}`, ctx);
 }
 
 async function openSearchDefaultsDialog(
@@ -721,6 +779,9 @@ function buildSettingsHelp(settings: WebSearchSettings): string {
     formatSettings(settings),
     "",
     "Commands:",
+    "Provider:",
+    `/${SETTINGS_COMMAND} provider <auto|opencli|deepseek|codex>`,
+    "",
     "Search defaults:",
     `/${SETTINGS_COMMAND} default-mode <fast|deep>`,
     `/${SETTINGS_COMMAND} fast-freshness <cached|live>`,
@@ -759,6 +820,20 @@ function splitArgs(args: string): [string, string] {
     trimmed.slice(0, separatorIndex),
     trimmed.slice(separatorIndex + 1).trim(),
   ];
+}
+
+function parseProvider(value: string): WebSearchProvider {
+  if (
+    value === "auto" ||
+    value === "opencli" ||
+    value === "deepseek" ||
+    value === "codex"
+  ) {
+    return value;
+  }
+  throw new Error(
+    `Invalid provider: ${value}. Expected auto, opencli, deepseek, or codex.`,
+  );
 }
 
 function parseMode(value: string): SearchMode {
@@ -895,7 +970,7 @@ function renderProgress(
   }
 
   if (statusEvents.length > 0) {
-    text += `\n${theme.fg("muted", `Codex events (${statusEvents.length}):`)}`;
+    text += `\n${theme.fg("muted", `Search events (${statusEvents.length}):`)}`;
     for (const [index, status] of statusEvents.entries()) {
       text += `\n${theme.fg("dim", `  ${index + 1}. ${status}`)}`;
     }
@@ -921,7 +996,7 @@ function renderProgress(
       pageActions.length === 0 &&
       statusEvents.length === 0)
   ) {
-    text += `\n${theme.fg("dim", "Waiting for Codex to emit search activity...")}`;
+    text += `\n${theme.fg("dim", "Waiting for search activity...")}`;
   }
 
   return text;
@@ -944,6 +1019,12 @@ function formatFailureLabel(failure: CodexFailureDetails): string {
       return "Web search ran without searching";
     case "auth":
       return "Web search authentication issue";
+    case "missing_cli":
+      return "Web search command not found";
+    case "local_config":
+      return "Web search misconfigured";
+    case "cancelled":
+      return "Web search cancelled";
     default:
       return "Web search degraded";
   }

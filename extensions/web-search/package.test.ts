@@ -17,13 +17,11 @@ function readRootPackageJson(): RootPackageJson {
   return JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"));
 }
 
-describe("codex-web-search package integration", () => {
+describe("web-search package integration", () => {
   it("registers the extension in the root pi package manifest", () => {
     const packageJson = readRootPackageJson();
 
-    expect(packageJson.pi?.extensions).toContain(
-      "./extensions/codex-web-search",
-    );
+    expect(packageJson.pi?.extensions).toContain("./extensions/web-search");
   });
 
   it("declares defuddle as a runtime dependency", () => {

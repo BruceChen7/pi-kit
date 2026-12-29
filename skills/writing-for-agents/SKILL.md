@@ -10,8 +10,6 @@ Reference for writing any document an agent consumes — a skill, an `AGENTS.md`
 
 When the document you're writing is a skill, read [`SKILL-MECHANICS.md`](SKILL-MECHANICS.md) for frontmatter, invocation choice, and router skills.
 
-**Bold terms** are defined in [`GLOSSARY.md`](GLOSSARY.md); look them up there for the full meaning.
-
 ## Context pointers
 
 A **context pointer** is a reference held in the agent's context that names some out-of-context material and encodes the condition for reaching it. A skill's description is one; a line in `AGENTS.md` naming a doc is the same object. The pointer's _wording_, not its target, decides when the agent reaches the material — and how reliably. A must-have target behind a weakly worded pointer is a variance bug: sharpen the wording first, and inline the material only if sharpening fails.
@@ -37,7 +35,7 @@ A document is built from two content types — **steps** (the ordered actions th
 
 1. **In-file step** — the primary tier: what the agent does, in order.
 2. **In-file reference** — consulted on demand. Often a legitimately flat peer-set (every rule of a review on one rung) — a fine arrangement, not a smell.
-3. **Disclosed reference** — pushed out into a separate file, reached by a context pointer, loaded only when the pointer fires. Spans a sibling file in the same folder (like this skill's `GLOSSARY.md`) through fully external reference that lives anywhere and any document can point at.
+3. **Disclosed reference** — pushed out into a separate file, reached by a context pointer, loaded only when the pointer fires. Spans a sibling file in the same folder through fully external reference that lives anywhere and any document can point at.
 
 Push too little down and the top bloats; push too much and you hide material the agent actually needs. That tension is the whole decision.
 
@@ -87,4 +85,4 @@ You win twice: fewer tokens, and a sharper hook for the agent to hang its thinki
 
 ## Attribution
 
-Adapted from the `writing-for-agents` skill in https://github.com/mattpocock/skills (v1.2.0+) under the MIT License.
+Adapted from the `writing-for-agents` skill in https://github.com/mattpocock/skills (v1.3.2+) under the MIT License. Pi 适配：按上游 v1.3.0 把 GLOSSARY.md 内容合入 SKILL.md，删除重复的 GLOSSARY.md；保留 frontmatter 的 `disable-model-invocation`。

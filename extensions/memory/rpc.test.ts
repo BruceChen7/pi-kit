@@ -35,7 +35,7 @@ function fakeEmbed(): string {
   const script = path.join(dir, "embed");
   fs.writeFileSync(
     script,
-    `#!/usr/bin/env node
+    `#!${process.execPath}
 const fs = require("node:fs");
 const http = require("node:http");
 const socketPath = process.env.PI_EMBED_SERVER_SOCKET_PATH;

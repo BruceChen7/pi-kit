@@ -16,6 +16,7 @@ export type LaunchContext = {
   parentModel?: ExtensionToolContext["model"];
   parentThinking?: ExtensionToolContext["thinkingLevel"];
   modelRegistry?: ExtensionToolContext["modelRegistry"];
+  rootSessionId?: string;
 };
 
 export type RunRecord = {

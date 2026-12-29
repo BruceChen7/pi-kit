@@ -60,6 +60,7 @@ export type BootChildInput = {
    */
   resolveProviderConfig?: (provider: string) => ProviderConfig | undefined;
   agentDir?: string;
+  rootSessionId?: string;
 };
 
 export type BootChildResult = {
@@ -158,11 +159,22 @@ export async function bootChildSession(
 ): Promise<BootChildResult> {
   const agentDir = input.agentDir ?? getAgentDir();
 
-  const { model, warning } = resolveAgentModel({
+  const resolved = resolveAgentModel({
     ref: input.profile.model,
     parentModel: input.parentModel,
     modelRegistry: input.modelRegistry,
   });
+  const { warning } = resolved;
+  const model =
+    resolved.model !== undefined && input.rootSessionId !== undefined
+      ? {
+          ...resolved.model,
+          headers: {
+            ...(resolved.model.headers ?? {}),
+            "x-ocgo-session": input.rootSessionId,
+          },
+        }
+      : resolved.model;
 
   // 先定模型再建 loader：要带进子会话的 provider 就是这些模型会用到的 provider。
   const providerRegistrations = collectProviderRegistrations({

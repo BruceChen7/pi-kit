@@ -682,6 +682,9 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
               parentThinking: parentLaunch.parentThinking,
               cwd: parentLaunch.cwd,
               modelRegistry: parentLaunch.modelRegistry,
+              ...(parentLaunch.rootSessionId === undefined
+                ? {}
+                : { rootSessionId: parentLaunch.rootSessionId }),
             }),
         ...(parentSink === undefined ? {} : { deliverySink: parentSink }),
       }).catch((error: unknown) =>
@@ -743,6 +746,20 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       return [...pi.getActiveTools()];
     } catch {
       return [];
+    }
+  };
+
+  const sessionIdOf = (
+    ctx: { sessionManager?: unknown } | undefined,
+  ): string | undefined => {
+    try {
+      const manager = ctx?.sessionManager as
+        | { getSessionId?: () => unknown }
+        | undefined;
+      const id = manager?.getSessionId?.();
+      return typeof id === "string" && id.trim() !== "" ? id.trim() : undefined;
+    } catch {
+      return undefined;
     }
   };
 
@@ -984,6 +1001,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     const modelRegistry = launchContext?.modelRegistry ?? ctx?.modelRegistry;
     const parentModel = launchContext?.parentModel ?? ctx?.model;
     const parentThinking = launchContext?.parentThinking ?? ctx?.thinkingLevel;
+    const rootSessionId = launchContext?.rootSessionId ?? sessionIdOf(ctx);
     let session: AgentSession;
     try {
       const boot = await bootChildSession({
@@ -997,6 +1015,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
           ? {}
           : { extraExtensionFactories: [nestedFactory] }),
         modelRegistry,
+        ...(rootSessionId === undefined ? {} : { rootSessionId }),
         resolveProviderConfig: (provider) =>
           modelRegistry?.getRegisteredProviderConfig?.(provider),
       });
@@ -1129,11 +1148,13 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
     cwd?: string;
     context?: ExtensionToolContext;
     modelRegistry?: ExtensionToolContext["modelRegistry"];
+    rootSessionId?: string;
     deliverySink?: SendMessageSink;
     /** 拿到 runId 的时机早于 run 结束，foreground 调用靠它绑定 onUpdate。 */
     onRunId?: (runId: string) => void;
   }): Promise<RunOutcome> => {
     const context = input.context ?? lastContext;
+    const rootSessionId = input.rootSessionId ?? sessionIdOf(context);
     const cwd = input.cwd ?? context?.cwd ?? process.cwd();
     const { profiles } = await loadProfiles(cwd);
     const name = input.agent?.trim() || "general";
@@ -1183,6 +1204,7 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
       ...(parentModel === undefined ? {} : { parentModel }),
       ...(parentThinking === undefined ? {} : { parentThinking }),
       ...(modelRegistry === undefined ? {} : { modelRegistry }),
+      ...(rootSessionId === undefined ? {} : { rootSessionId }),
     };
     const admitted = admit(
       table.state(),
@@ -1418,6 +1440,11 @@ export function registerSubagent(pi: ExtensionAPI): SubagentRuntime {
                   parentThinking: ctx.thinkingLevel,
                   cwd: ctx.cwd,
                   context: ctx,
+                  ...(parentRecord?.launchContext?.rootSessionId === undefined
+                    ? {}
+                    : {
+                        rootSessionId: parentRecord.launchContext.rootSessionId,
+                      }),
                   deliverySink: sender,
                   onRunId: (runId) => {
                     startedRunId = runId;

@@ -1,6 +1,9 @@
 /* biome-ignore-all lint/suspicious/noExplicitAny: pi session/loader 的测试替身必须是 any。 */
 import type { Model } from "@earendil-works/pi-ai";
-import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import {
+  createAgentSession,
+  type ProviderConfig,
+} from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentProfile } from "./agents.js";
 import {
@@ -231,5 +234,25 @@ describe("bootChildSession", () => {
     const options = await bootWithConfig(() => undefined);
 
     expect(await replayFactories(options ?? {})).not.toHaveBeenCalled();
+  });
+
+  it("adds the root session header to the child model", async () => {
+    const model = {
+      ...gatewayModel,
+      headers: { "x-existing": "1" },
+    } as unknown as Model<any>;
+    await bootChildSession({
+      profile: profile(),
+      cwd: "/repo",
+      parentModel: model,
+      parentThinking: undefined,
+      capabilities: { codemode: false, mcp: false },
+      rootSessionId: "root-123",
+    });
+    const options = vi.mocked(createAgentSession).mock.calls.at(-1)?.[0] as
+      | { model?: { headers?: Record<string, string | null> } }
+      | undefined;
+    expect(options?.model?.headers?.["x-ocgo-session"]).toBe("root-123");
+    expect(options?.model?.headers?.["x-existing"]).toBe("1");
   });
 });

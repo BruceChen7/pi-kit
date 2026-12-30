@@ -76,6 +76,8 @@ recall|local|skills/pstack/recall
 figure-it-out|local|skills/pstack/figure-it-out
 # https://github.com/mattpocock/skills (v1.1.0+)
 wayfinder|local|skills/wayfinder
+nsh|https://github.com/longbridge/nsh|skills/nsh
+nsh-design-guides|https://github.com/longbridge/nsh|skills/nsh-design-guides
 opencli-usage|https://github.com/jackwener/opencli.git|skills/opencli-usage
 opencli-browser|https://github.com/jackwener/opencli.git|skills/opencli-browser
 opencli-autofix|https://github.com/jackwener/opencli.git|skills/opencli-autofix

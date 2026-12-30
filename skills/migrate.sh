@@ -444,29 +444,13 @@ import_skills() {
     log_info "Import completed!"
 }
 
-# Uninstall skills that are no longer listed in skills.txt:
+# Uninstall skills that are no longer referenced by skills.txt:
 #   - git-skills repos whose origin URL is no longer referenced
 #   - me-skills symlinks for local skills that are no longer referenced
-#   - user skills symlinks for declared skills that are no longer referenced
-#
-# Safety: only artifacts whose entry is (or was) declared in skills.txt are
-# removed. Anything never declared (e.g. manually cloned repos or personal
-# me-skills links) is kept and flagged for manual review.
+#   - user skills symlinks whose targets are managed here
 cleanup_removed_skills() {
-    local declared_urls=()
-    local declared_names=()
     local local_repo_root
     local_repo_root=$(resolve_path "$SCRIPT_DIR/..")
-
-    # Collect every entry-like line, including commented-out ones.
-    while IFS='|' read -r name url path; do
-        if [ -n "$name" ] && [[ "$name" != *[[:space:]]* ]] && { [ -n "$url" ] || [ -n "$path" ]; }; then
-            declared_names+=("$name")
-            if is_github_repo "$url"; then
-                declared_urls+=("$(normalize_repo_url "$url")")
-            fi
-        fi
-    done < <(rg -v '^[[:space:]]*$' "$SKILLS_FILE" | sed 's/^[[:space:]]*#*[[:space:]]*//')
 
     # Remove git-skills repos that are no longer referenced.
     if [ -d "$GIT_CLONE_BASE_DIR" ]; then
@@ -492,14 +476,6 @@ cleanup_removed_skills() {
             if array_contains "$origin" "${referenced_repos[@]}"; then
                 continue
             fi
-            if ! array_contains "$origin" "${declared_urls[@]}"; then
-                log_warn "Keeping git-skills repo $repo_name: never declared in skills.txt (remove manually if stale)"
-                continue
-            fi
-            if ! find "$repo_dir" \( -name .git -o -name node_modules \) -prune -o -name SKILL.md -print 2>/dev/null | grep -q .; then
-                log_warn "Keeping git-skills repo $repo_name: no SKILL.md found (manual review)"
-                continue
-            fi
 
             rm -rf "$repo_dir"
             log_info "Uninstalled skill repo: $repo_name (no longer in skills.txt)"
@@ -522,27 +498,24 @@ cleanup_removed_skills() {
             if array_contains "$link_name" "${referenced_local_names[@]}"; then
                 continue
             fi
-            if ! array_contains "$link_name" "${declared_names[@]}"; then
-                log_warn "Keeping me-skills link $link_name: not declared in skills.txt (remove manually if stale)"
-                continue
-            fi
 
             local link_target
             if ! link_target=$(resolve_path "$entry" 2>/dev/null); then
                 rm "$entry"
-                log_info "Uninstalled local skill: $link_name (broken link, no longer in skills.txt)"
+                log_info "Uninstalled local skill: $link_name (broken link)"
                 continue
             fi
 
             if is_path_within_root "$link_target" "$local_repo_root" || \
-               is_path_within_root "$link_target" "$GIT_CLONE_BASE_DIR"; then
+               is_path_within_root "$link_target" "$GIT_CLONE_BASE_DIR" || \
+               is_path_within_root "$link_target" "$ME_SKILLS_DIR"; then
                 rm "$entry"
                 log_info "Uninstalled local skill: $link_name (no longer in skills.txt)"
             fi
         done
     fi
 
-    # Remove user skills symlinks for declared skills that are no longer referenced.
+    # Remove user skills symlinks whose targets are managed here.
     if [ -d "$PI_SKILLS_DIR" ]; then
         local user_entry
         for user_entry in "$PI_SKILLS_DIR"/*; do
@@ -565,16 +538,11 @@ cleanup_removed_skills() {
                 continue
             fi
 
-            if ! array_contains "$user_link_name" "${declared_names[@]}"; then
-                log_warn "Keeping user skill link $user_link_name: not declared in skills.txt (remove manually if stale)"
-                continue
-            fi
-
             rm "$user_entry"
             if [ -n "$user_link_target" ]; then
                 log_info "Uninstalled user skill: $user_link_name (no longer in skills.txt)"
             else
-                log_info "Uninstalled user skill: $user_link_name (broken link, no longer in skills.txt)"
+                log_info "Uninstalled user skill: $user_link_name (broken link)"
             fi
         done
     fi

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Regression test for migrate.sh uninstall logic:
 # skills removed or commented out in skills.txt are uninstalled by `import`,
-# while artifacts never declared in skills.txt are kept with a warning.
+# along with undeclared artifacts inside managed dirs; external user links stay.
 #
 # Fully offline: uses file:// repos whose URLs contain "github.com" so the
 # script's is_github_repo() check passes without any network access.
@@ -15,7 +15,7 @@ trap 'rm -rf "$T"' EXIT
 
 HOME_DIR="$T/home"
 KIT_DIR="$T/kit"
-mkdir -p "$HOME_DIR" "$KIT_DIR/skills" "$KIT_DIR/repos/github.com" "$T/outside/external-skill"
+mkdir -p "$HOME_DIR" "$KIT_DIR/skills" "$KIT_DIR/repos/github.com" "$T/outside/external-skill" "$T/outside/personal-skill"
 
 cp "$MIGRATE" "$KIT_DIR/skills/migrate.sh"
 
@@ -85,11 +85,11 @@ cat "$T/run1.log"
 
 check "fake-g repo kept (active)"         [ -d "$HOME_DIR/.agents/git-skills/fake-g/.git" ]
 check "fake-h repo removed (commented)"   [ ! -e "$HOME_DIR/.agents/git-skills/fake-h" ]
-check "manual repo kept (never declared)" [ -d "$HOME_DIR/.agents/git-skills/manual/.git" ]
+check "manual repo removed (undeclared)"  [ ! -e "$HOME_DIR/.agents/git-skills/manual" ]
 check "me fake-a kept (active)"           [ -L "$HOME_DIR/.agents/me-skills/fake-a" ]
 check "me fake-b removed (commented)"     [ ! -e "$HOME_DIR/.agents/me-skills/fake-b" ]
-check "me personal kept (not declared)"   [ -L "$HOME_DIR/.agents/me-skills/personal" ]
-check "me ghost kept (not declared)"      [ -L "$HOME_DIR/.agents/me-skills/ghost" ]
+check "me personal kept (external)"       [ -L "$HOME_DIR/.agents/me-skills/personal" ]
+check "me ghost removed (broken link)"    [ ! -L "$HOME_DIR/.agents/me-skills/ghost" ]
 check "user fake-a linked (active)"       [ -L "$HOME_DIR/.pi/agent/skills/fake-a" ]
 check "user fake-a repointed to source"   [ "$(readlink "$HOME_DIR/.pi/agent/skills/fake-a")" = "$(cd "$KIT_DIR" && pwd -P)/skills/fake-a" ]
 check "user fake-g linked (active)"       [ -L "$HOME_DIR/.pi/agent/skills/fake-g" ]
@@ -98,10 +98,11 @@ check "user fake-h removed (commented)"   [ ! -L "$HOME_DIR/.pi/agent/skills/fak
 check "user external kept (not managed)"  [ -L "$HOME_DIR/.pi/agent/skills/external" ]
 
 grep -q "Uninstalled skill repo: fake-h" "$T/run1.log" && echo "PASS: log fake-h uninstall"
+grep -q "Uninstalled skill repo: manual" "$T/run1.log" && echo "PASS: log manual uninstall"
 grep -q "Uninstalled local skill: fake-b" "$T/run1.log" && echo "PASS: log fake-b uninstall"
+grep -q "Uninstalled local skill: ghost" "$T/run1.log" && echo "PASS: log ghost uninstall"
 grep -q "Uninstalled user skill: fake-h" "$T/run1.log" && echo "PASS: log user fake-h uninstall"
-grep -q "Keeping git-skills repo manual" "$T/run1.log" && echo "PASS: warn manual kept"
-grep -q "Keeping me-skills link ghost" "$T/run1.log" && echo "PASS: warn ghost kept"
+! grep -q "Keeping " "$T/run1.log" && echo "PASS: no Keeping warnings"
 
 echo "=== run 2: comment out everything active ==="
 sed -i '' 's/^fake-a|/# fake-a|/; s/^fake-g|/# fake-g|/' "$KIT_DIR/skills/skills.txt"

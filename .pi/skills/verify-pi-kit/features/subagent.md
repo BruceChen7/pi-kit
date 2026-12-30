@@ -5,7 +5,7 @@ The subagent plugin runs child agents and exposes them through `/agents`. The li
 ## Sub-features
 
 - `list-runs`: reports the active (queued or running) subagent runs in the current session.
-- `tool-registration`: registers the `subagent` tool with actions `run`, `list`, `status`, `stop`, `doctor`, and `wait`.
+- `tool-registration`: registers the `subagent` tool with actions `run`, `list`, `status`, and `stop`, plus the separate model-only `subagent_wait` tool; `/subagent doctor` prints the resolved profiles and config.
 
 ## How to get to it (user POV)
 
@@ -14,7 +14,7 @@ The subagent plugin runs child agents and exposes them through `/agents`. The li
 
 ## Driving it with verify-plugin
 
-Preconditions: repository root, `npm install` done, `pi` on `PATH` (command mode spawns it). Run state is memory-only, so any new process starts empty; emptiness does not depend on `--no-session`.
+Preconditions: repository root, `npm install` done, `pi` on `PATH` (command mode spawns it). Each helper run starts a fresh `--no-session` process without restored session entries, so it starts empty.
 - Read the run listing:
   `node scripts/verify-plugin.mjs command --plugin subagent --command "/agents" --expect "no subagent runs in this session"`
   Observable: `PASS`, a notify containing `no subagent runs in this session`. The helper matches a substring across all notifies; it does not assert a count.
@@ -24,7 +24,7 @@ Preconditions: repository root, `npm install` done, `pi` on `PATH` (command mode
 
 ## Gotchas
 
-- Do not drive this in a session that already started subagents. The helper always starts fresh, which is why the empty-state text is the expected value.
+- Do not drive this in a session that already started subagents. Run state is restored from the session ledger on `session_start`; the helper starts a fresh `--no-session` process, which is why the empty-state text is the expected value. A resumed session with finished runs reports `no active subagent runs (N finished)` instead.
 - Only non-terminal runs are listed. With finished runs but none active, the notify becomes `no active subagent runs (N finished)`, a different literal that will not match this expectation.
 - Starting a real subagent run costs a model call and is non-deterministic. This feature covers the listing and the tool registration, not the run, and the overlay/steer path is not covered here either.
 - The helper observes `notify` records only. The run widget (`Subagents · N running, M queued · +K more`) and the footer status (several runs: `subagent N running, M queued`; one run: `subagent <agent> <elapsed>`) are not covered here; `npx vitest run extensions/subagent` owns them.

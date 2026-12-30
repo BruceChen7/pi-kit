@@ -133,6 +133,7 @@ describe("catalog integrity", () => {
     expect(skillRoots("/tmp/project")).toEqual([
       "/tmp/project/.pi/skills",
       "/tmp/project/.agents/skills",
+      join(homedir(), ".pi/agent/skills"),
       join(homedir(), ".agents/me-skills"),
     ]);
   });

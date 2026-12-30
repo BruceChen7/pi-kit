@@ -15,7 +15,7 @@ trap 'rm -rf "$T"' EXIT
 
 HOME_DIR="$T/home"
 KIT_DIR="$T/kit"
-mkdir -p "$HOME_DIR" "$KIT_DIR/skills" "$KIT_DIR/repos/github.com" "$T/outside" "$KIT_DIR/.pi/skills"
+mkdir -p "$HOME_DIR" "$KIT_DIR/skills" "$KIT_DIR/repos/github.com" "$T/outside/external-skill"
 
 cp "$MIGRATE" "$KIT_DIR/skills/migrate.sh"
 
@@ -57,13 +57,14 @@ export SKIP_SKILL_DEP_INSTALL=1
 git clone -q "file://$KIT_DIR/repos/github.com/fake-g.git" "$HOME_DIR/.agents/git-skills/fake-g"
 git clone -q "file://$KIT_DIR/repos/github.com/fake-h.git" "$HOME_DIR/.agents/git-skills/fake-h"
 git clone -q "file://$KIT_DIR/repos/github.com/manual.git" "$HOME_DIR/.agents/git-skills/manual"
-mkdir -p "$HOME_DIR/.agents/me-skills"
+mkdir -p "$HOME_DIR/.agents/me-skills" "$HOME_DIR/.pi/agent/skills"
 ln -s "$KIT_DIR/skills/fake-a" "$HOME_DIR/.agents/me-skills/fake-a"
 ln -s "$KIT_DIR/skills/fake-b" "$HOME_DIR/.agents/me-skills/fake-b"
 ln -s "$T/outside/personal-skill" "$HOME_DIR/.agents/me-skills/personal"
 ln -s "$KIT_DIR/skills/ghost" "$HOME_DIR/.agents/me-skills/ghost"
-ln -s "$KIT_DIR/skills/fake-b" "$KIT_DIR/.pi/skills/fake-b"
-ln -s "$HOME_DIR/.agents/git-skills/fake-h/skills/fake-h" "$KIT_DIR/.pi/skills/fake-h"
+ln -s "$KIT_DIR/skills/fake-b" "$HOME_DIR/.pi/agent/skills/fake-b"
+ln -s "$HOME_DIR/.agents/git-skills/fake-h/skills/fake-h" "$HOME_DIR/.pi/agent/skills/fake-h"
+ln -s "$T/outside/external-skill" "$HOME_DIR/.pi/agent/skills/external"
 
 failures=0
 check() {
@@ -88,11 +89,15 @@ check "me fake-a kept (active)"           [ -L "$HOME_DIR/.agents/me-skills/fake
 check "me fake-b removed (commented)"     [ ! -e "$HOME_DIR/.agents/me-skills/fake-b" ]
 check "me personal kept (not declared)"   [ -L "$HOME_DIR/.agents/me-skills/personal" ]
 check "me ghost kept (not declared)"      [ -L "$HOME_DIR/.agents/me-skills/ghost" ]
-check ".pi fake-h broken link removed"    [ ! -e "$KIT_DIR/.pi/skills/fake-h" ]
-check ".pi fake-b kept (target exists)"   [ -L "$KIT_DIR/.pi/skills/fake-b" ]
+check "user fake-a linked (active)"       [ -L "$HOME_DIR/.pi/agent/skills/fake-a" ]
+check "user fake-g linked (active)"       [ -L "$HOME_DIR/.pi/agent/skills/fake-g" ]
+check "user fake-b removed (commented)"   [ ! -L "$HOME_DIR/.pi/agent/skills/fake-b" ]
+check "user fake-h removed (commented)"   [ ! -L "$HOME_DIR/.pi/agent/skills/fake-h" ]
+check "user external kept (not managed)"  [ -L "$HOME_DIR/.pi/agent/skills/external" ]
 
 grep -q "Uninstalled skill repo: fake-h" "$T/run1.log" && echo "PASS: log fake-h uninstall"
 grep -q "Uninstalled local skill: fake-b" "$T/run1.log" && echo "PASS: log fake-b uninstall"
+grep -q "Uninstalled user skill: fake-h" "$T/run1.log" && echo "PASS: log user fake-h uninstall"
 grep -q "Keeping git-skills repo manual" "$T/run1.log" && echo "PASS: warn manual kept"
 grep -q "Keeping me-skills link ghost" "$T/run1.log" && echo "PASS: warn ghost kept"
 
@@ -100,14 +105,17 @@ echo "=== run 2: comment out everything active ==="
 sed -i '' 's/^fake-a|/# fake-a|/; s/^fake-g|/# fake-g|/' "$KIT_DIR/skills/skills.txt"
 bash "$KIT_DIR/skills/migrate.sh" import > "$T/run2.log" 2>&1
 
-check "run2: fake-g repo removed" [ ! -e "$HOME_DIR/.agents/git-skills/fake-g" ]
-check "run2: me fake-a removed"   [ ! -e "$HOME_DIR/.agents/me-skills/fake-a" ]
+check "run2: fake-g repo removed"   [ ! -e "$HOME_DIR/.agents/git-skills/fake-g" ]
+check "run2: me fake-a removed"     [ ! -e "$HOME_DIR/.agents/me-skills/fake-a" ]
+check "run2: user fake-a removed"   [ ! -e "$HOME_DIR/.pi/agent/skills/fake-a" ]
+check "run2: user fake-g removed"   [ ! -e "$HOME_DIR/.pi/agent/skills/fake-g" ]
 
 echo "=== run 3: re-add fake-a, import reinstalls it ==="
 sed -i '' 's/^# fake-a|/fake-a|/' "$KIT_DIR/skills/skills.txt"
 bash "$KIT_DIR/skills/migrate.sh" import > "$T/run3.log" 2>&1
 
-check "run3: me fake-a reinstalled" [ -L "$HOME_DIR/.agents/me-skills/fake-a" ]
+check "run3: me fake-a reinstalled"   [ -L "$HOME_DIR/.agents/me-skills/fake-a" ]
+check "run3: user fake-a reinstalled" [ -L "$HOME_DIR/.pi/agent/skills/fake-a" ]
 
 if [ "$failures" -gt 0 ]; then
   printf '\n%s uninstall test(s) failed.\n' "$failures" >&2

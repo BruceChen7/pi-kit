@@ -1,5 +1,5 @@
 {
-  "$comment": "poteto 路由的唯一事实来源。prompts/poteto.md §1 只保留调用方式，接线全在这里。skill id 按 .pi/skills → .agents/skills → ~/.agents/me-skills 解析；playbook 相对本目录的 playbooks/。",
+  "$comment": "poteto 路由的唯一事实来源。prompts/poteto.md §1 只保留调用方式，接线全在这里。skill id 按 .pi/skills → .agents/skills → ~/.pi/agent/skills → ~/.agents/me-skills 解析；playbook 相对本目录的 playbooks/。",
   "version": 1,
   "routes": [
     {

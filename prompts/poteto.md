@@ -12,7 +12,7 @@ argument-hint: "<task>"
 
 ## 0. 程序文件
 
-正文出现 `/skill:X`，按名字去 `.pi` 里找这份文档：`.pi/skills/X/SKILL.md`，没有就 `.agents/skills/X/SKILL.md`，再没有就 `~/.agents/me-skills/X/SKILL.md`。symlink 也算，`read` 会跟进去。三处都没有才写 `Skipped: X，<原因>`。
+正文出现 `/skill:X`，按名字去 `.pi` 里找这份文档：`.pi/skills/X/SKILL.md`，没有就 `.agents/skills/X/SKILL.md`，再没有就 `~/.pi/agent/skills/X/SKILL.md`，最后是 `~/.agents/me-skills/X/SKILL.md`。symlink 也算，`read` 会跟进去。四处都没有才写 `Skipped: X，<原因>`。
 
 ## 1. 路由
 

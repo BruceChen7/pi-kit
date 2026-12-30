@@ -147,11 +147,11 @@ For each optional node, use the same `heading` → `text` caption pair and keep 
 IO 边界/副作用用 ASCII 调用树呈现，取代平表。顶层是一个 `section` 节点（`title: "Boundary Map"`），内含一个 `code-block`，对齐 plan-mode 的 Implementation ASCII call tree 约定。根节点是入口函数或顶层模块调用，用 `├─/└─/│` 表达层级：
 
 ```text
-bootstrapProjectSkills(cwd, skills)
-├─ 读 disabled markers（默认: 全部启用）
-└─ 遍历 skills
-     ├─ enabled ? symlinkSkill()      ← 副作用: 写 symlink, extensions/skill-toggle/index.ts:519
-     └─ disabled ? markDisabled()     ← 副作用: 写空 marker, extensions/skill-toggle/index.ts:540
+recordQuery(q, ctx)
+├─ loadRecentEntries(dir, DEFAULT_WINDOW)   ← 副作用: read-file, extensions/query-notes-log/store.ts:62
+├─ dup !== null
+│    └─ incrementRepeat()                   ← 副作用: write-file, extensions/query-notes-log/store.ts:114
+└─ else appendEntry()                       ← 副作用: write-file, extensions/query-notes-log/store.ts:86
 ```
 
 - **Side-effect/IO nodes must carry `file:line`**: `← side effect: <type>, <full-path>:<line>`,
@@ -341,7 +341,7 @@ const spec = {
           {
             type: "code-block",
             props: {
-              code: "bootstrapProjectSkills(cwd, skills)\n├─ 读 disabled markers（默认: 全部启用）\n└─ 遍历 skills\n     ├─ enabled ? symlinkSkill()      ← 副作用: 写 symlink, extensions/skill-toggle/index.ts:519\n     └─ disabled ? markDisabled()     ← 副作用: 写空 marker, extensions/skill-toggle/index.ts:540",
+              code: "recordQuery(q, ctx)\n├─ loadRecentEntries(dir, DEFAULT_WINDOW)   ← 副作用: read-file, extensions/query-notes-log/store.ts:62\n├─ dup !== null\n│    └─ incrementRepeat()                   ← 副作用: write-file, extensions/query-notes-log/store.ts:114\n└─ else appendEntry()                       ← 副作用: write-file, extensions/query-notes-log/store.ts:86",
               language: "text",
             },
           },

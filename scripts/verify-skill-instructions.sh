@@ -71,6 +71,21 @@ assert_present \
   'ln -s "$local_skill_dir" "$skill_symlink_path"' \
   "migrate symlinks local skills into me-skills"
 
+assert_present \
+  "skills/migrate.sh" \
+  'PI_SKILLS_DIR="$HOME/.pi/agent/skills"' \
+  "migrate installs user-level skill links into pi agent skills dir"
+
+assert_present \
+  "skills/migrate.sh" \
+  'ln -s "$skill_source" "$user_link"' \
+  "migrate symlinks installed skills into user skills dir"
+
+assert_absent \
+  "skills/migrate.sh" \
+  "pi_skills_dir" \
+  "migrate no longer maintains project .pi/skills links"
+
 assert_absent \
   "skills/migrate.sh" \
   'ln -s "$skill_source" "$skill_symlink_path"' \

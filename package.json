@@ -14,7 +14,6 @@
     "extensions": [
       "./extensions/tutor",
       "./extensions/multi-edit",
-      "./extensions/skill-toggle",
       "./extensions/bash-hook",
       "./extensions/env-guard",
       "./extensions/plannotator-auto",

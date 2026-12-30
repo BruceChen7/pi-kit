@@ -71,7 +71,7 @@ opencli validate <site>/<command>
 opencli browser verify <site>/<command>
 ```
 
-适配器标准参考：[opencli-adapter-author](https://github.com/jackwener/OpenCLI/blob/main/docs/skills/opencli-adapter-author/)
+适配器标准参考：[opencli-adapter-author](https://github.com/jackwener/OpenCLI/tree/main/skills/opencli-adapter-author)
 
 ## 模块解析
 

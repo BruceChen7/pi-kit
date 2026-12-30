@@ -1,36 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_CODEX_WEB_SEARCH_MODEL } from "./constants.js";
 import {
-  asModel,
   DEFAULT_WEB_SEARCH_SETTINGS,
   formatSettings,
   normalizeSettings,
 } from "./settings.js";
-
-describe("asModel", () => {
-  it("treats inherit-style values as no override", () => {
-    for (const value of [
-      "",
-      "  ",
-      "inherit",
-      "Inherit",
-      "default",
-      "none",
-      "off",
-    ]) {
-      expect(asModel(value)).toBe("");
-    }
-  });
-
-  it("keeps and trims concrete model names", () => {
-    expect(asModel("  llm-gateway--gpt-5.5  ")).toBe("llm-gateway--gpt-5.5");
-  });
-
-  it("falls back to the bundled default for unusable values", () => {
-    expect(asModel(undefined)).toBe(DEFAULT_CODEX_WEB_SEARCH_MODEL);
-    expect(asModel(42)).toBe(DEFAULT_CODEX_WEB_SEARCH_MODEL);
-  });
-});
 
 describe("normalizeSettings", () => {
   it("defaults the provider to auto", () => {
@@ -38,62 +11,64 @@ describe("normalizeSettings", () => {
     expect(DEFAULT_WEB_SEARCH_SETTINGS.provider).toBe("auto");
   });
 
-  it("persists a configured provider", () => {
+  it("persists supported providers", () => {
     expect(normalizeSettings({ provider: "opencli" }).provider).toBe("opencli");
     expect(normalizeSettings({ provider: "deepseek" }).provider).toBe(
       "deepseek",
     );
-    expect(normalizeSettings({ provider: "codex" }).provider).toBe("codex");
   });
 
-  it("falls back to auto for unknown providers", () => {
+  it("falls back to auto for unknown or removed providers", () => {
     expect(normalizeSettings({ provider: "serpapi" }).provider).toBe("auto");
+    expect(normalizeSettings({ provider: "codex" }).provider).toBe("auto");
   });
 
-  it("defaults the Codex model to the bundled web-search default", () => {
-    expect(normalizeSettings({}).codexModel).toBe(
-      DEFAULT_WEB_SEARCH_SETTINGS.codexModel,
+  it("normalizes legacy defuddle modes to on", () => {
+    for (const value of ["on", "direct", "fallback", "both"]) {
+      expect(normalizeSettings({ defuddleMode: value }).defuddleMode).toBe(
+        "on",
+      );
+    }
+    expect(normalizeSettings({ defuddleMode: "off" }).defuddleMode).toBe("off");
+  });
+
+  it("drops removed legacy fields", () => {
+    const normalized = normalizeSettings({
+      codexModel: "gpt-5.5",
+      fastTimeoutMs: 1_000,
+      deepQueryBudget: 99,
+      defaultMaxSources: 8,
+    });
+
+    expect(normalized).toEqual(DEFAULT_WEB_SEARCH_SETTINGS);
+  });
+
+  it("clamps defuddle timeout and source budgets", () => {
+    const normalized = normalizeSettings({
+      fastMaxSources: 99,
+      deepMaxSources: 0,
+      defuddleTimeoutMs: 1_000,
+    });
+
+    expect(normalized.fastMaxSources).toBe(
+      DEFAULT_WEB_SEARCH_SETTINGS.fastMaxSources,
     );
-    expect(DEFAULT_WEB_SEARCH_SETTINGS.codexModel).toBe(
-      DEFAULT_CODEX_WEB_SEARCH_MODEL,
+    expect(normalized.deepMaxSources).toBe(
+      DEFAULT_WEB_SEARCH_SETTINGS.deepMaxSources,
     );
-  });
-
-  it("persists a configured Codex model", () => {
-    expect(
-      normalizeSettings({ codexModel: "llm-gateway--glm-5.3" }).codexModel,
-    ).toBe("llm-gateway--glm-5.3");
-  });
-
-  it("normalizes inherit-style Codex models back to no override", () => {
-    expect(normalizeSettings({ codexModel: "inherit" }).codexModel).toBe("");
+    expect(normalized.defuddleTimeoutMs).toBe(
+      DEFAULT_WEB_SEARCH_SETTINGS.defuddleTimeoutMs,
+    );
   });
 });
 
 describe("formatSettings", () => {
-  it("shows the configured provider", () => {
-    expect(formatSettings(DEFAULT_WEB_SEARCH_SETTINGS)).toContain(
-      "Provider: auto",
-    );
-  });
+  it("shows provider, defaults, and defuddle behavior", () => {
+    const output = formatSettings(DEFAULT_WEB_SEARCH_SETTINGS);
 
-  it("shows the configured model", () => {
-    expect(formatSettings(DEFAULT_WEB_SEARCH_SETTINGS)).toContain(
-      `Model: ${DEFAULT_CODEX_WEB_SEARCH_MODEL}`,
-    );
-  });
-
-  it("shows the inherited model when none is pinned", () => {
-    const settings = { ...DEFAULT_WEB_SEARCH_SETTINGS, codexModel: "" };
-
-    expect(formatSettings(settings)).toContain(
-      "Model: inherit from Codex config",
-    );
-  });
-
-  it("shows a pinned model", () => {
-    const settings = { ...DEFAULT_WEB_SEARCH_SETTINGS, codexModel: "gpt-5.5" };
-
-    expect(formatSettings(settings)).toContain("Model: gpt-5.5");
+    expect(output).toContain("Provider: auto");
+    expect(output).toContain("Default mode: fast");
+    expect(output).toContain("Mode: on");
+    expect(output).toContain("Timeout: 45s (45000 ms)");
   });
 });

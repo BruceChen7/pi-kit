@@ -1,12 +1,6 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_WEB_SEARCH_SETTINGS } from "./settings.js";
-import type {
-  DefuddleParseResult,
-  RunCodexCommand,
-  WebSearchSettings,
-} from "./types.js";
+import type { DefuddleParseResult, WebSearchSettings } from "./types.js";
 import { executeWebSearch, resolveOpenCliPolicy } from "./web-search.js";
 
 function settingsWith(
@@ -74,7 +68,10 @@ function serverSearchResponse(): Response {
 const baseOptions = () => ({
   cwd: process.cwd(),
   settings: settingsWith(),
-  resolveDeepSeekApiKey: async () => "test-key",
+  resolveDeepSeekApiKeys: async () => [
+    { apiKey: "test-key", source: "model_registry" as const },
+  ],
+  completeSummary: async () => "Grounded answer [1].",
 });
 
 afterEach(() => {
@@ -104,7 +101,7 @@ describe("resolveOpenCliPolicy", () => {
 });
 
 describe("executeWebSearch default auto provider", () => {
-  it("searches with OpenCLI, fetches pages, and summarizes with DeepSeek without Codex", async () => {
+  it("searches with OpenCLI, fetches pages, and summarizes with the built-in provider", async () => {
     const opencliRunner = vi.fn(async ({ args }: { args: string[] }) => {
       if (args[0] === "google") {
         return {
@@ -124,23 +121,22 @@ describe("executeWebSearch default auto provider", () => {
     const defuddleRunner = vi.fn(async ({ url }: { url: string }) =>
       defuddleResult(url, `Content for ${url}`),
     );
-    const codexRunner = vi.fn(async () => {
-      throw new Error("Codex must not be invoked");
-    });
-    const fetchStub = vi.fn(async () => summaryResponse());
+    const completeSummary = vi.fn(
+      async (_request: { userPrompt: string }) => "Grounded answer [1].",
+    );
+    const fetchStub = vi.fn();
     vi.stubGlobal("fetch", fetchStub);
 
     const result = await executeWebSearch(
       { query: "latest node lts", mode: "fast" },
       {
         ...baseOptions(),
+        completeSummary,
         opencliRunner,
         defuddleRunner,
-        runner: codexRunner as unknown as RunCodexCommand,
       },
     );
 
-    expect(codexRunner).not.toHaveBeenCalled();
     expect(result.details.failure).toBeUndefined();
     expect(result.details.summary).toBe("Grounded answer [1].");
     expect(result.details.sourceCount).toBe(2);
@@ -154,15 +150,16 @@ describe("executeWebSearch default auto provider", () => {
         attemptedAdapters: ["google"],
         pagesAttempted: 2,
         pagesFetched: 2,
-        summaryProvider: "deepseek",
+        summaryProvider: "builtin",
       }),
     );
     expect(defuddleRunner).toHaveBeenCalledTimes(2);
-    expect(fetchStub).toHaveBeenCalledTimes(1);
-    const fetchInit = (
-      fetchStub.mock.calls[0] as unknown as [string, RequestInit]
-    )[1];
-    expect(String(fetchInit.body)).toContain(
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(completeSummary).toHaveBeenCalledTimes(1);
+    const summaryRequest = completeSummary.mock.calls[0]?.[0] as {
+      userPrompt: string;
+    };
+    expect(summaryRequest.userPrompt).toContain(
       "Content for https://nodejs.org/en/about/previous-releases",
     );
   });
@@ -282,22 +279,25 @@ describe("executeWebSearch default auto provider", () => {
     const defuddleRunner = vi.fn(async () => {
       throw new Error("Defuddle failed to fetch");
     });
-    const fetchStub = vi.fn(async () =>
-      summaryResponse("Rendered answer [1]."),
+    const completeSummary = vi.fn(
+      async (_request: { userPrompt: string }) => "Rendered answer [1].",
     );
-    vi.stubGlobal("fetch", fetchStub);
-
     const result = await executeWebSearch(
       { query: "rendered docs", mode: "fast" },
-      { ...baseOptions(), opencliRunner, defuddleRunner },
+      {
+        ...baseOptions(),
+        completeSummary,
+        opencliRunner,
+        defuddleRunner,
+      },
     );
 
     expect(result.details.opencli?.pagesFetched).toBe(1);
     expect(result.details.sources[0]?.title).toBe("Rendered page");
-    const fetchInit = (
-      fetchStub.mock.calls[0] as unknown as [string, RequestInit]
-    )[1];
-    expect(String(fetchInit.body)).toContain("OPENCLI PAGE CONTENT");
+    const summaryRequest = completeSummary.mock.calls[0]?.[0] as {
+      userPrompt: string;
+    };
+    expect(summaryRequest.userPrompt).toContain("OPENCLI PAGE CONTENT");
   });
 
   it("keeps the result when a page fetch fails by summarizing search snippets", async () => {
@@ -390,7 +390,7 @@ describe("executeWebSearch default auto provider", () => {
       { query: "node lts", mode: "fast" },
       {
         ...baseOptions(),
-        resolveDeepSeekApiKey: async () => undefined,
+        resolveDeepSeekApiKeys: async () => [],
         opencliRunner,
       },
     );
@@ -440,7 +440,89 @@ describe("executeWebSearch default auto provider", () => {
     );
   });
 
-  it("does not call DeepSeek server-side search when OpenCLI succeeds", async () => {
+  it("returns raw OpenCLI sources when the built-in summary fails", async () => {
+    const opencliRunner = vi.fn(async ({ args }: { args: string[] }) => {
+      if (args[0] === "web" && args[1] === "read") {
+        return {
+          code: 0,
+          stdout: "# Page title\n\nEXTRACTED PAGE BODY",
+          stderr: "",
+        };
+      }
+      return {
+        code: 0,
+        stdout: searchRows([
+          { title: "Node.js releases", url: "https://nodejs.org/en" },
+          { title: "endoflife", url: "https://endoflife.date/nodejs" },
+        ]),
+        stderr: "",
+      };
+    });
+    const defuddleRunner = vi.fn(async () => {
+      throw new Error("Defuddle failed");
+    });
+    const completeSummary = vi.fn(async () => {
+      throw new Error(
+        "Built-in summary provider API 401: Authentication Fails",
+      );
+    });
+
+    const result = await executeWebSearch(
+      { query: "node lts", mode: "fast" },
+      {
+        ...baseOptions(),
+        completeSummary,
+        opencliRunner,
+        defuddleRunner,
+      },
+    );
+
+    expect(completeSummary).toHaveBeenCalledTimes(1);
+    expect(result.details.failure?.kind).toBe("auth");
+    expect(result.details.failure?.message).toContain(
+      "Built-in summary provider API 401",
+    );
+    expect(result.details.sourceCount).toBe(2);
+    expect(result.details.opencli?.summaryProvider).toBe("none");
+    expect(result.details.sources[0]?.snippet).toContain("EXTRACTED PAGE BODY");
+    expect(result.content[0]?.text).toContain("Summary unavailable");
+    expect(result.content[0]?.text).toContain("https://nodejs.org/en");
+  });
+
+  it("degrades to raw OpenCLI sources when the built-in summary provider is unavailable", async () => {
+    const opencliRunner = vi.fn(async () => ({
+      code: 0,
+      stdout: searchRows([
+        { title: "Snippet source", url: "https://example.com/snippet" },
+      ]),
+      stderr: "",
+    }));
+    const defuddleRunner = vi.fn(async () => {
+      throw new Error("page blocked");
+    });
+
+    const result = await executeWebSearch(
+      { query: "node lts", mode: "fast" },
+      {
+        ...baseOptions(),
+        completeSummary: async () => {
+          throw new Error(
+            "No active Pi model available for web search summary.",
+          );
+        },
+        opencliRunner,
+        defuddleRunner,
+      },
+    );
+
+    expect(result.details.failure?.kind).toBe("auth");
+    expect(result.details.sourceCount).toBe(1);
+    expect(result.details.sources[0]?.url).toBe("https://example.com/snippet");
+    expect(result.details.opencli?.summaryProvider).toBe("none");
+    expect(result.content[0]?.text).toContain("Snippet source snippet");
+  });
+
+  it("uses the built-in summary provider and skips server-side search when OpenCLI succeeds", async () => {
     const opencliRunner = vi.fn(async () => ({
       code: 0,
       stdout: searchRows([
@@ -451,19 +533,17 @@ describe("executeWebSearch default auto provider", () => {
     const defuddleRunner = vi.fn(async ({ url }: { url: string }) =>
       defuddleResult(url),
     );
-    const fetchStub = vi.fn(async () => summaryResponse("OpenCLI answer [1]."));
+    const fetchStub = vi.fn();
     vi.stubGlobal("fetch", fetchStub);
 
-    await executeWebSearch(
+    const result = await executeWebSearch(
       { query: "node lts", mode: "fast" },
       { ...baseOptions(), opencliRunner, defuddleRunner },
     );
 
-    expect(fetchStub).toHaveBeenCalledTimes(1);
-    const fetchInit = (
-      fetchStub.mock.calls[0] as unknown as [string, RequestInit]
-    )[1];
-    expect(String(fetchInit.body)).not.toContain("web_search_20260209");
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(result.details.summary).toBe("Grounded answer [1].");
+    expect(result.details.opencli?.summaryProvider).toBe("builtin");
   });
 });
 
@@ -551,7 +631,7 @@ describe("executeWebSearch provider selection", () => {
       {
         ...baseOptions(),
         settings: settingsWith({ provider: "deepseek" }),
-        resolveDeepSeekApiKey: async () => undefined,
+        resolveDeepSeekApiKeys: async () => [],
       },
     );
 
@@ -578,50 +658,5 @@ describe("executeWebSearch provider selection", () => {
 
     expect(fetchStub).not.toHaveBeenCalled();
     expect(result.details.failure).toBeDefined();
-  });
-
-  it("routes provider=codex to the legacy Codex pipeline", async () => {
-    const webSearchModule = await import("./codex.js");
-    expect(webSearchModule.executeCodexWebSearch).toBeTypeOf("function");
-    const runner: RunCodexCommand = async (options) => {
-      const outputIndex = options.args.indexOf("--output-last-message");
-      const outputPath =
-        outputIndex === -1 ? "" : options.args[outputIndex + 1];
-      if (outputPath) {
-        await mkdir(dirname(outputPath), { recursive: true });
-        await writeFile(
-          outputPath,
-          JSON.stringify({
-            summary: "Codex answer.",
-            sources: [
-              { title: "Docs", url: "https://example.com/docs", snippet: "" },
-            ],
-          }),
-          "utf-8",
-        );
-      }
-      options.onStdoutLine?.(
-        JSON.stringify({
-          type: "item.completed",
-          item: {
-            type: "web_search_call",
-            action: { type: "search", query: "node lts" },
-          },
-        }),
-      );
-      return { code: 0, stdout: "", stderr: "" };
-    };
-
-    const result = await executeWebSearch(
-      { query: "node lts", mode: "fast" },
-      {
-        ...baseOptions(),
-        settings: settingsWith({ provider: "codex" }),
-        runner,
-      },
-    );
-
-    expect(result.details.summary).toBe("Codex answer.");
-    expect(result.details.failure).toBeUndefined();
   });
 });

@@ -1,21 +1,14 @@
-import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
-
 export type SearchMode = "fast" | "deep";
 export type SearchFreshness = "cached" | "live";
-export type DefuddleMode = "off" | "direct" | "fallback" | "both";
-export type WebSearchProvider = "auto" | "opencli" | "deepseek" | "codex";
-export type CodexFailureKind =
+export type DefuddleMode = "off" | "on";
+export type WebSearchProvider = "auto" | "opencli" | "deepseek";
+export type WebSearchFailureKind =
   | "transport"
   | "auth"
   | "rate_limit"
   | "timeout"
-  | "budget"
-  | "schema"
-  | "empty_result"
   | "search_unavailable"
-  | "cancelled"
   | "missing_cli"
-  | "local_config"
   | "unknown";
 
 export interface WebSearchInput {
@@ -31,13 +24,8 @@ export interface WebSearchSource {
   snippet: string;
 }
 
-export interface CodexWebSearchOutput {
-  summary: string;
-  sources: WebSearchSource[];
-}
-
-export interface CodexFailureDetails {
-  kind: CodexFailureKind;
+export interface WebSearchFailureDetails {
+  kind: WebSearchFailureKind;
   message: string;
   recoverable: boolean;
 }
@@ -52,19 +40,6 @@ export interface WebSearchProgressDetails {
   latestQuery?: string;
   statusText?: string;
   statusEvents: string[];
-  modelFallback?: ModelFallbackProvenance;
-}
-
-export interface RetryProvenance {
-  retriedFromFast: true;
-  originalMode: "fast";
-  originalFreshness: SearchFreshness;
-  fallbackReason: string;
-}
-
-export interface ModelFallbackProvenance {
-  from: string;
-  reason: string;
 }
 
 export interface DefuddleProvenance {
@@ -74,8 +49,8 @@ export interface DefuddleProvenance {
 }
 
 /**
- * Where a served result came from after Codex failed. `error` is set when the
- * fallback was attempted and could not answer.
+ * Where a served result came from after OpenCLI search failed. `error` is set
+ * when the fallback was attempted and could not answer.
  */
 export interface SearchFallbackProvenance {
   provider: string;
@@ -93,17 +68,16 @@ export interface OpenCliProvenance {
   freshnessTimeFilter?: string;
 }
 
-export interface CodexWebSearchDetails extends WebSearchProgressDetails {
+export interface WebSearchDetails extends WebSearchProgressDetails {
   sourceCount: number;
   summary: string;
   sources: WebSearchSource[];
   truncated: boolean;
   fullOutputPath?: string;
-  retry?: RetryProvenance;
   defuddle?: DefuddleProvenance;
   opencli?: OpenCliProvenance;
   deepseekFallback?: SearchFallbackProvenance;
-  failure?: CodexFailureDetails;
+  failure?: WebSearchFailureDetails;
 }
 
 export interface WebSearchSettings {
@@ -113,37 +87,9 @@ export interface WebSearchSettings {
   deepFreshness: SearchFreshness;
   fastMaxSources: number;
   deepMaxSources: number;
-  /**
-   * Codex model used when provider=codex. Empty string inherits the model from
-   * the user's Codex config, which may not support the hosted web search tool.
-   */
-  codexModel: string;
   defuddleMode: DefuddleMode;
-  fastTimeoutMs: number;
-  deepTimeoutMs: number;
   defuddleTimeoutMs: number;
-  fastQueryBudget: number;
-  deepQueryBudget: number;
 }
-
-export interface RunCodexCommandOptions {
-  args: string[];
-  cwd: string;
-  stdin?: string;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  onStdoutLine?: (line: string) => void;
-}
-
-export interface RunCodexCommandResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-export type RunCodexCommand = (
-  options: RunCodexCommandOptions,
-) => Promise<RunCodexCommandResult>;
 
 export interface RunDefuddleCommandOptions {
   url: string;
@@ -166,17 +112,3 @@ export interface DefuddleParseResult {
 export type RunDefuddleCommand = (
   options: RunDefuddleCommandOptions,
 ) => Promise<DefuddleParseResult>;
-
-export interface WebSearchTurnState {
-  fastModeExhausted: boolean;
-}
-
-export interface ExecuteCodexWebSearchOptions {
-  cwd: string;
-  signal?: AbortSignal;
-  onUpdate?: AgentToolUpdateCallback<unknown>;
-  runner?: RunCodexCommand;
-  defuddleRunner?: RunDefuddleCommand;
-  settings?: WebSearchSettings;
-  turnState?: WebSearchTurnState;
-}

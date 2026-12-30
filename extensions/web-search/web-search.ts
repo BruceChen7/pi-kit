@@ -1,27 +1,20 @@
-import { findDeepSeekApiKey } from "../shared/deepseek-api.ts";
+import type { AgentToolUpdateCallback } from "@earendil-works/pi-coding-agent";
 import {
-  executeCodexWebSearch,
-  formatWebSearchResult,
-  type ResolvedWebSearchInput,
-  renderToolResult,
-  resolveWebSearchInput,
-} from "./codex.js";
+  type DeepSeekApiKeyResult,
+  findDeepSeekApiKeys,
+} from "../shared/deepseek-api.ts";
 import { OPENCLI_SEARCH_TIMEOUT_MS } from "./constants.js";
 import {
   runDeepSeekWebSearch,
   toWebSearchSources,
 } from "./deepseek-server-search.js";
 import {
-  type SummarizeWithDeepSeekOptions,
-  type SummarySource,
-  summarizeWithDeepSeek,
-} from "./deepseek-summary.js";
-import {
   buildDefuddleSnippet,
   buildDefuddleSummary,
   getDirectUrlQuery,
   runDefuddleCommand,
 } from "./defuddle.js";
+import { type ResolvedWebSearchInput, resolveWebSearchInput } from "./input.js";
 import {
   buildOpenCliSearchArgs,
   OPENCLI_SEARCH_ADAPTERS,
@@ -32,23 +25,36 @@ import {
   readPageWithOpenCli,
   runOpenCliCommand,
 } from "./opencli.js";
+import { formatWebSearchResult, renderToolResult } from "./result.js";
 import { DEFAULT_WEB_SEARCH_SETTINGS } from "./settings.js";
+import {
+  type SummaryCompletion,
+  type SummarySource,
+  summarizeSources,
+} from "./summary.js";
 import type {
-  CodexFailureDetails,
-  CodexWebSearchDetails,
-  ExecuteCodexWebSearchOptions,
+  OpenCliProvenance,
+  RunDefuddleCommand,
   SearchFallbackProvenance,
   SearchFreshness,
   SearchMode,
+  WebSearchDetails,
+  WebSearchFailureDetails,
   WebSearchInput,
   WebSearchProgressDetails,
   WebSearchSettings,
   WebSearchSource,
 } from "./types.js";
 
-export interface ExecuteWebSearchOptions extends ExecuteCodexWebSearchOptions {
+export interface ExecuteWebSearchOptions {
+  cwd: string;
+  signal?: AbortSignal;
+  onUpdate?: AgentToolUpdateCallback<unknown>;
+  defuddleRunner?: RunDefuddleCommand;
+  settings?: WebSearchSettings;
   opencliRunner?: RunOpenCliCommand;
-  resolveDeepSeekApiKey?: () => Promise<string | undefined>;
+  resolveDeepSeekApiKeys?: () => Promise<DeepSeekApiKeyResult[]>;
+  completeSummary?: SummaryCompletion;
 }
 
 export interface OpenCliPolicy {
@@ -63,15 +69,15 @@ export interface OpenCliPolicy {
 
 export interface WebSearchResult {
   content: { type: "text"; text: string }[];
-  details: CodexWebSearchDetails;
+  details: WebSearchDetails;
 }
 
 class OpenCliPipelineError extends Error {
-  readonly failure: CodexFailureDetails;
+  readonly failure: WebSearchFailureDetails;
   readonly progress: WebSearchProgressDetails;
 
   constructor(
-    failure: CodexFailureDetails,
+    failure: WebSearchFailureDetails,
     progress: WebSearchProgressDetails,
   ) {
     super(failure.message);
@@ -112,7 +118,9 @@ const isCancellationError = (error: unknown, signal?: AbortSignal): boolean => {
   );
 };
 
-export function classifyOpenCliFailure(message: string): CodexFailureDetails {
+export function classifyOpenCliFailure(
+  message: string,
+): WebSearchFailureDetails {
   if (
     /could not find `opencli`|failed to start opencli|\benoent\b/i.test(message)
   ) {
@@ -129,7 +137,7 @@ export function classifyOpenCliFailure(message: string): CodexFailureDetails {
     return { kind: "rate_limit", message, recoverable: true };
   }
   if (
-    /no deepseek api key|api key|unauthorized|forbidden|\b401\b|\b403\b/i.test(
+    /no deepseek api key|api key|credential|no active pi model|authentication|unauthorized|forbidden|\b401\b|\b403\b/i.test(
       message,
     )
   ) {
@@ -168,9 +176,6 @@ function cloneProgress(
     statusEvents: [...progress.statusEvents],
     ...(progress.latestQuery ? { latestQuery: progress.latestQuery } : {}),
     ...(progress.statusText ? { statusText: progress.statusText } : {}),
-    ...(progress.modelFallback
-      ? { modelFallback: progress.modelFallback }
-      : {}),
   };
 }
 
@@ -222,10 +227,26 @@ function extractMarkdownTitle(content: string, fallback: string): string {
   return match?.[1]?.trim() || fallback;
 }
 
-const defaultResolveDeepSeekApiKey = async (): Promise<string | undefined> => {
-  const found = await findDeepSeekApiKey({ env: process.env });
-  return found?.apiKey;
+const defaultResolveDeepSeekApiKeys = async () =>
+  findDeepSeekApiKeys({ env: process.env });
+
+const defaultCompleteSummary: SummaryCompletion = async () => {
+  throw new Error("No summary provider configured.");
 };
+
+const NO_DEEPSEEK_KEY_MESSAGE =
+  "No DeepSeek API key found. Run /login in pi and select DeepSeek, or set DEEPSEEK_API_KEY / ANTHROPIC_AUTH_TOKEN.";
+
+function annotateAuthKeySource(
+  failure: WebSearchFailureDetails,
+  candidate: DeepSeekApiKeyResult,
+): WebSearchFailureDetails {
+  if (failure.kind !== "auth") return failure;
+  return {
+    ...failure,
+    message: `${failure.message} (key source: ${candidate.source})`,
+  };
+}
 
 async function tryDirectUrlExtraction(
   url: string,
@@ -294,7 +315,7 @@ async function tryDirectUrlExtraction(
   const rendered = await renderToolResult(
     formatWebSearchResult({ summary, sources }),
   );
-  const details: CodexWebSearchDetails = {
+  const details: WebSearchDetails = {
     query: input.query,
     mode: input.mode,
     freshness: input.freshness,
@@ -328,6 +349,51 @@ async function tryDirectUrlExtraction(
     details.fullOutputPath = rendered.fullOutputPath;
   }
 
+  return {
+    content: [{ type: "text", text: rendered.text }],
+    details,
+  };
+}
+
+async function buildSourceOnlyResult(
+  input: ResolvedWebSearchInput,
+  progress: WebSearchProgressDetails,
+  summarySources: SummarySource[],
+  failure: WebSearchFailureDetails,
+  opencli: OpenCliProvenance,
+): Promise<WebSearchResult> {
+  const sources: WebSearchSource[] = summarySources.map((source) => ({
+    title: source.title.trim() || source.url,
+    url: source.url,
+    snippet:
+      buildPagePreview(source.content ?? "", 500) ||
+      source.snippet.trim() ||
+      source.url,
+  }));
+  const count = sources.length;
+  const summary = `Summary unavailable (${failure.kind}): ${failure.message}. Returning ${count} source${count === 1 ? "" : "s"} from OpenCLI without a synthesized answer.`;
+  const rendered = await renderToolResult(
+    formatWebSearchResult({ summary, sources }),
+  );
+  const details: WebSearchDetails = {
+    query: input.query,
+    mode: input.mode,
+    freshness: input.freshness,
+    searchCount: progress.searchCount,
+    searchQueries: [...progress.searchQueries],
+    pageActions: [...(progress.pageActions ?? [])],
+    statusEvents: [...progress.statusEvents],
+    sourceCount: sources.length,
+    summary,
+    sources,
+    truncated: rendered.truncated,
+    failure,
+    opencli,
+  };
+  if (progress.latestQuery) details.latestQuery = progress.latestQuery;
+  if (rendered.fullOutputPath) {
+    details.fullOutputPath = rendered.fullOutputPath;
+  }
   return {
     content: [{ type: "text", text: rendered.text }],
     details,
@@ -509,34 +575,22 @@ async function runOpenCliPipeline(
     `Summarizing ${summarySources.length} source${summarySources.length === 1 ? "" : "s"} with DeepSeek…`,
   );
 
-  let apiKey: string | undefined;
-  try {
-    apiKey = await (
-      options.resolveDeepSeekApiKey ?? defaultResolveDeepSeekApiKey
-    )();
-  } catch (error) {
-    if (isCancellationError(error, options.signal)) throw error;
-    throw new OpenCliPipelineError(
-      classifyOpenCliFailure(readErrorMessage(error)),
-      progress,
-    );
-  }
-  if (!apiKey) {
-    throw new OpenCliPipelineError(
-      {
-        kind: "auth",
-        message:
-          "No DeepSeek API key found. Run /login in pi and select DeepSeek, or set DEEPSEEK_API_KEY.",
-        recoverable: true,
-      },
-      progress,
-    );
-  }
+  const opencli: OpenCliProvenance = {
+    adapter: winningAdapter,
+    attemptedAdapters: [...attemptedAdapters],
+    pagesAttempted: pagesToRead,
+    pagesFetched,
+    summaryProvider: "builtin",
+    ...(policy.duckDuckGoTimeFilter
+      ? { freshnessTimeFilter: policy.duckDuckGoTimeFilter }
+      : {}),
+  };
 
-  let summary: string;
+  let summary: string | undefined;
+  let summaryFailure: WebSearchFailureDetails | undefined;
   try {
-    const summaryOptions: SummarizeWithDeepSeekOptions = {
-      apiKey,
+    summary = await summarizeSources({
+      completeSummary: options.completeSummary ?? defaultCompleteSummary,
       query: input.query,
       mode: input.mode,
       freshness: input.freshness,
@@ -545,13 +599,23 @@ async function runOpenCliPipeline(
       maxTotalChars: policy.maxTotalChars,
       maxTokens: policy.summaryMaxTokens,
       ...(options.signal ? { signal: options.signal } : {}),
-    };
-    summary = await summarizeWithDeepSeek(summaryOptions);
+    });
   } catch (error) {
     if (isCancellationError(error, options.signal)) throw error;
-    throw new OpenCliPipelineError(
-      classifyOpenCliFailure(readErrorMessage(error)),
+    summaryFailure = classifyOpenCliFailure(readErrorMessage(error));
+  }
+
+  if (summary === undefined) {
+    return buildSourceOnlyResult(
+      input,
       progress,
+      summarySources,
+      summaryFailure ?? {
+        kind: "unknown",
+        message: "Built-in summary failed without an error detail.",
+        recoverable: true,
+      },
+      { ...opencli, summaryProvider: "none" },
     );
   }
 
@@ -563,7 +627,7 @@ async function runOpenCliPipeline(
   const rendered = await renderToolResult(
     formatWebSearchResult({ summary, sources }),
   );
-  const details: CodexWebSearchDetails = {
+  const details: WebSearchDetails = {
     query: input.query,
     mode: input.mode,
     freshness: input.freshness,
@@ -575,16 +639,7 @@ async function runOpenCliPipeline(
     summary,
     sources,
     truncated: rendered.truncated,
-    opencli: {
-      adapter: winningAdapter,
-      attemptedAdapters: [...attemptedAdapters],
-      pagesAttempted: pagesToRead,
-      pagesFetched,
-      summaryProvider: "deepseek",
-      ...(policy.duckDuckGoTimeFilter
-        ? { freshnessTimeFilter: policy.duckDuckGoTimeFilter }
-        : {}),
-    },
+    opencli,
   };
 
   if (progress.latestQuery) details.latestQuery = progress.latestQuery;
@@ -605,7 +660,7 @@ type DeepSeekFallbackAttempt =
 async function requestDeepSeekFallback(
   input: ResolvedWebSearchInput,
   options: ExecuteWebSearchOptions,
-  failure: CodexFailureDetails,
+  failure: WebSearchFailureDetails,
   progress: WebSearchProgressDetails,
   bodyMode: "after-opencli" | "selected",
 ): Promise<DeepSeekFallbackAttempt> {
@@ -630,32 +685,44 @@ async function requestDeepSeekFallback(
     };
   };
 
-  let apiKey: string | undefined;
+  let candidates: DeepSeekApiKeyResult[] = [];
   try {
-    apiKey = await (
-      options.resolveDeepSeekApiKey ?? defaultResolveDeepSeekApiKey
+    candidates = await (
+      options.resolveDeepSeekApiKeys ?? defaultResolveDeepSeekApiKeys
     )();
   } catch (error) {
     if (isCancellationError(error, options.signal)) throw error;
     return failed(readErrorMessage(error));
   }
-  if (!apiKey) {
-    return failed(
-      "No DeepSeek API key found. Run /login in pi and select DeepSeek, or set DEEPSEEK_API_KEY.",
-    );
+  if (candidates.length === 0) {
+    return failed(NO_DEEPSEEK_KEY_MESSAGE);
   }
 
-  let result: Awaited<ReturnType<typeof runDeepSeekWebSearch>>;
-  try {
-    result = await runDeepSeekWebSearch({
-      apiKey,
-      params: { query: input.query },
-      ...(options.signal ? { signal: options.signal } : {}),
-      onProgress: (message) => emitProgress(options, progress, message),
-    });
-  } catch (error) {
-    if (isCancellationError(error, options.signal)) throw error;
-    return failed(readErrorMessage(error));
+  let result: Awaited<ReturnType<typeof runDeepSeekWebSearch>> | undefined;
+  let lastError = "";
+  for (const candidate of candidates) {
+    try {
+      result = await runDeepSeekWebSearch({
+        apiKey: candidate.apiKey,
+        params: { query: input.query },
+        ...(options.signal ? { signal: options.signal } : {}),
+        onProgress: (message) => emitProgress(options, progress, message),
+      });
+      break;
+    } catch (error) {
+      if (isCancellationError(error, options.signal)) throw error;
+      const failureDetail = annotateAuthKeySource(
+        classifyOpenCliFailure(readErrorMessage(error)),
+        candidate,
+      );
+      lastError = failureDetail.message;
+      if (failureDetail.kind !== "auth") break;
+    }
+  }
+  if (!result) {
+    return failed(
+      lastError || "DeepSeek web search failed without an error detail.",
+    );
   }
 
   const summary =
@@ -682,7 +749,7 @@ async function requestDeepSeekFallback(
           formatWebSearchResult({ summary, sources }),
         ].join("\n");
   const rendered = await renderToolResult(body);
-  const details: CodexWebSearchDetails = {
+  const details: WebSearchDetails = {
     query: input.query,
     mode: input.mode,
     freshness: input.freshness,
@@ -718,7 +785,7 @@ async function requestDeepSeekFallback(
 async function buildFailureResult(
   input: ResolvedWebSearchInput,
   progress: WebSearchProgressDetails,
-  failure: CodexFailureDetails,
+  failure: WebSearchFailureDetails,
   fallback?: SearchFallbackProvenance,
 ): Promise<WebSearchResult> {
   const summary =
@@ -733,7 +800,7 @@ async function buildFailureResult(
     lines.push(`Fallback (${fallback.provider}) failed: ${fallback.error}`);
   }
   const rendered = await renderToolResult(lines.join("\n"));
-  const details: CodexWebSearchDetails = {
+  const details: WebSearchDetails = {
     query: input.query,
     mode: input.mode,
     freshness: input.freshness,
@@ -768,7 +835,7 @@ async function runDeepSeekProvider(
     progress,
     `Running DeepSeek search for: ${input.query}`,
   );
-  const selected: CodexFailureDetails = {
+  const selected: WebSearchFailureDetails = {
     kind: "search_unavailable",
     message: "DeepSeek search provider selected.",
     recoverable: true,
@@ -791,10 +858,6 @@ export async function executeWebSearch(
   const settings = options.settings ?? DEFAULT_WEB_SEARCH_SETTINGS;
   const provider = settings.provider ?? "auto";
   const resolved = resolveWebSearchInput(input, settings);
-
-  if (provider === "codex") {
-    return executeCodexWebSearch(input, options);
-  }
 
   const directUrl = getDirectUrlQuery(resolved.query);
   if (directUrl) {
@@ -828,7 +891,7 @@ export async function executeWebSearch(
         ? error.progress
         : createProgress(resolved);
 
-    if (provider === "auto") {
+    if (provider === "auto" && failure.kind !== "auth") {
       const attempt = await requestDeepSeekFallback(
         resolved,
         options,

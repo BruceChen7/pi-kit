@@ -5,6 +5,16 @@ import type { SummaryCompletion } from "./summary.js";
 
 type SummaryContext = Pick<ExtensionContext, "model" | "modelRegistry">;
 
+// pi-ai 只在 thinking level `off` 被视为可用时才向服务商发送显式的关闭字段；
+// summary 是一次性抽取，删掉 `off: null` 让它走显式关闭路径。
+function withThinkingOffSupported(model: Model<never>): Model<never> {
+  if (model.thinkingLevelMap?.off !== null) {
+    return model;
+  }
+  const { off: _off, ...thinkingLevelMap } = model.thinkingLevelMap;
+  return { ...model, thinkingLevelMap };
+}
+
 const mergeTimeoutSignal = (
   signal: AbortSignal | undefined,
   timeoutMs: number,
@@ -33,9 +43,9 @@ export function createBuiltinSummaryCompletion(
       );
     }
 
-    const { complete } = await import("@earendil-works/pi-ai/compat");
-    const response = await complete(
-      model,
+    const { completeSimple } = await import("@earendil-works/pi-ai/compat");
+    const response = await completeSimple(
+      withThinkingOffSupported(model as Model<never>),
       {
         systemPrompt,
         messages: [

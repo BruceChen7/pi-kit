@@ -18,7 +18,7 @@ Poteto route keeps the `/poteto` routing table as data (`skills/poteto-playbooks
 
 ## Driving it with verify-plugin
 
-Preconditions: repository root, `npm install` done, `pi` on `PATH`, and the poteto playbooks installed (`make install-skills`). `status` only prints `routes: …` when a `poteto-playbooks/routes.json` exists under one of the three skill roots; the repo's `skills/poteto-playbooks/` source is not one of them.
+Preconditions: repository root, `npm install` done, `pi` on `PATH`, and the poteto playbooks installed (`make install-skills`). `status` only prints `routes: …` when a `poteto-playbooks/routes.json` exists under one of the four skill roots; the repo's `skills/poteto-playbooks/` source is not one of them.
 - Prove the extension loads:
   `node scripts/verify-plugin.mjs doctor --plugin poteto-route`
   Observable: `PASS`, no load errors.
@@ -39,4 +39,4 @@ Preconditions: repository root, `npm install` done, `pi` on `PATH`, and the pote
 - `route_task`'s returned payload is also vitest-owned. Tool mode only proves registration.
 - Chatting with the model to confirm the whole chain is not deterministic; if you run it, keep the transcript and say so, otherwise write `Skipped:`.
 - `/poteto` arrives through the `input` event, so the template must be installed (`make install-skills`) for the human path. The command recipe above does not send `/poteto`, but its `status` output still needs the playbooks installed for the catalog to resolve.
-- `routes.json` is resolved once at extension load, from the process cwd: `<cwd>/.pi/skills`, `<cwd>/.agents/skills`, then `~/.agents/me-skills`. It is cached; only a failed load retries, and a session whose cwd differs from the process cwd keeps using the cached catalog. A cwd outside the repo without installed skills makes `status` report the missing roots instead of `routes:`.
+- `routes.json` is resolved once at extension load, from the process cwd: `<cwd>/.pi/skills`, `<cwd>/.agents/skills`, `~/.pi/agent/skills`, then `~/.agents/me-skills`. It is cached; only a failed load retries, and a session whose cwd differs from the process cwd keeps using the cached catalog. A cwd outside the repo without installed skills makes `status` report the missing roots instead of `routes:`.

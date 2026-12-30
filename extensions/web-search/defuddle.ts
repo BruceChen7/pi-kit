@@ -96,12 +96,12 @@ export function buildDefuddleSummary(
     const preview = buildDefuddleSnippet(first);
     const prefix = options.directUrlQuery
       ? `Defuddle extracted clean content directly from ${title}.`
-      : `Codex did not produce a usable response, so Defuddle extracted clean content from ${title}.`;
+      : `Defuddle extracted clean content from ${title}.`;
 
     return preview ? `${prefix} ${preview}` : prefix;
   }
 
-  return `Codex did not produce a usable response, so Defuddle extracted clean content from ${results.length} referenced pages.`;
+  return `Defuddle extracted clean content from ${results.length} referenced pages.`;
 }
 
 export async function runDefuddleCommand(

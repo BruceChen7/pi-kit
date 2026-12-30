@@ -18,28 +18,23 @@ export type FindDeepSeekApiKeyOptions = {
   env?: NodeJS.ProcessEnv;
 };
 
-export const findDeepSeekApiKey = async (
+export const findDeepSeekApiKeys = async (
   options: FindDeepSeekApiKeyOptions = {},
-): Promise<DeepSeekApiKeyResult | undefined> => {
-  const registryKey = (
-    await options.getApiKeyForProvider?.("deepseek")
-  )?.trim();
-  if (registryKey) {
-    return { apiKey: registryKey, source: "model_registry" };
-  }
+): Promise<DeepSeekApiKeyResult[]> => {
+  const candidates: DeepSeekApiKeyResult[] = [];
+  const seen = new Set<string>();
+  const add = (apiKey: string | undefined, source: DeepSeekApiKeySource) => {
+    const trimmed = apiKey?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    candidates.push({ apiKey: trimmed, source });
+  };
 
+  add(await options.getApiKeyForProvider?.("deepseek"), "model_registry");
   const env = options.env ?? process.env;
-  const anthropicToken = env.ANTHROPIC_AUTH_TOKEN?.trim();
-  if (anthropicToken) {
-    return { apiKey: anthropicToken, source: "ANTHROPIC_AUTH_TOKEN" };
-  }
-
-  const deepseekKey = env.DEEPSEEK_API_KEY?.trim();
-  if (deepseekKey) {
-    return { apiKey: deepseekKey, source: "DEEPSEEK_API_KEY" };
-  }
-
-  return undefined;
+  add(env.ANTHROPIC_AUTH_TOKEN, "ANTHROPIC_AUTH_TOKEN");
+  add(env.DEEPSEEK_API_KEY, "DEEPSEEK_API_KEY");
+  return candidates;
 };
 
 export const parseDeepSeekErrorMessage = (text: string): string | undefined => {

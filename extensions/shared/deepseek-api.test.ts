@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  findDeepSeekApiKey,
+  findDeepSeekApiKeys,
   parseDeepSeekErrorMessage,
 } from "./deepseek-api.js";
 
-describe("findDeepSeekApiKey", () => {
-  it("prefers the model registry key over environment variables", async () => {
-    const found = await findDeepSeekApiKey({
+describe("findDeepSeekApiKeys", () => {
+  it("lists every distinct key source in priority order", async () => {
+    const keys = await findDeepSeekApiKeys({
       getApiKeyForProvider: async () => "registry-key",
       env: {
         ANTHROPIC_AUTH_TOKEN: "anthropic-key",
@@ -14,37 +14,32 @@ describe("findDeepSeekApiKey", () => {
       },
     });
 
-    expect(found).toEqual({ apiKey: "registry-key", source: "model_registry" });
+    expect(keys).toEqual([
+      { apiKey: "registry-key", source: "model_registry" },
+      { apiKey: "anthropic-key", source: "ANTHROPIC_AUTH_TOKEN" },
+      { apiKey: "deepseek-key", source: "DEEPSEEK_API_KEY" },
+    ]);
   });
 
-  it("falls back to ANTHROPIC_AUTH_TOKEN before DEEPSEEK_API_KEY", async () => {
-    const found = await findDeepSeekApiKey({
-      getApiKeyForProvider: async () => undefined,
-      env: {
-        ANTHROPIC_AUTH_TOKEN: "anthropic-key",
-        DEEPSEEK_API_KEY: "deepseek-key",
-      },
+  it("deduplicates identical keys from different sources", async () => {
+    const keys = await findDeepSeekApiKeys({
+      getApiKeyForProvider: async () => "same-key",
+      env: { DEEPSEEK_API_KEY: "  same-key  " },
     });
 
-    expect(found).toEqual({
-      apiKey: "anthropic-key",
-      source: "ANTHROPIC_AUTH_TOKEN",
-    });
+    expect(keys).toEqual([{ apiKey: "same-key", source: "model_registry" }]);
   });
 
-  it("uses DEEPSEEK_API_KEY last and trims values", async () => {
-    const found = await findDeepSeekApiKey({
-      env: { DEEPSEEK_API_KEY: "  deepseek-key  " },
+  it("trims values and skips empty keys", async () => {
+    const keys = await findDeepSeekApiKeys({
+      env: { ANTHROPIC_AUTH_TOKEN: "   ", DEEPSEEK_API_KEY: "  k  " },
     });
 
-    expect(found).toEqual({
-      apiKey: "deepseek-key",
-      source: "DEEPSEEK_API_KEY",
-    });
+    expect(keys).toEqual([{ apiKey: "k", source: "DEEPSEEK_API_KEY" }]);
   });
 
-  it("returns undefined when no key source is configured", async () => {
-    await expect(findDeepSeekApiKey({ env: {} })).resolves.toBeUndefined();
+  it("returns an empty list when no key source is configured", async () => {
+    await expect(findDeepSeekApiKeys({ env: {} })).resolves.toEqual([]);
   });
 });
 

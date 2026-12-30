@@ -5,36 +5,31 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { findDeepSeekApiKey } from "../shared/deepseek-api.ts";
+import { findDeepSeekApiKeys } from "../shared/deepseek-api.ts";
 import { stringEnum } from "../shared/string-enum.ts";
+import { createBuiltinSummaryCompletion } from "./builtin-summary.js";
 import {
   MAX_ALLOWED_SOURCES,
-  MAX_QUERY_BUDGET,
   MAX_TIMEOUT_MS,
-  MIN_QUERY_BUDGET,
   MIN_TIMEOUT_MS,
   SETTINGS_COMMAND,
   TOOL_NAME,
 } from "./constants.js";
 import {
-  asModel,
   DEFAULT_WEB_SEARCH_SETTINGS,
-  formatCodexModel,
   formatSettings,
   loadSettings,
   saveSettings,
 } from "./settings.js";
 import type {
-  CodexFailureDetails,
-  CodexWebSearchDetails,
   DefuddleMode,
-  RetryProvenance,
   SearchFreshness,
   SearchMode,
+  WebSearchDetails,
+  WebSearchFailureDetails,
   WebSearchProgressDetails,
   WebSearchProvider,
   WebSearchSettings,
-  WebSearchTurnState,
 } from "./types.js";
 import type { ExecuteWebSearchOptions } from "./web-search.js";
 
@@ -44,7 +39,6 @@ const SETTINGS_ARGUMENT_OPTIONS = [
   "provider auto",
   "provider opencli",
   "provider deepseek",
-  "provider codex",
   "default-mode fast",
   "default-mode deep",
   "fast-freshness cached",
@@ -53,34 +47,17 @@ const SETTINGS_ARGUMENT_OPTIONS = [
   "deep-freshness live",
   "fast-max-sources 5",
   "deep-max-sources 5",
-  "default-max-sources 5",
-  "codex-model inherit",
   "defuddle-mode off",
-  "defuddle-mode direct",
-  "defuddle-mode fallback",
-  "defuddle-mode both",
-  "fast-timeout-ms 90000",
-  "deep-timeout-ms 240000",
+  "defuddle-mode on",
   "defuddle-timeout-ms 45000",
-  "fast-query-budget 10",
-  "deep-query-budget 24",
 ] as const;
 
 export default function webSearchExtension(pi: ExtensionAPI) {
-  const turnState: WebSearchTurnState = { fastModeExhausted: false };
-  const resetTurnState = (): void => {
-    turnState.fastModeExhausted = false;
-  };
-
-  pi.on("turn_start", resetTurnState);
-  pi.on("turn_end", resetTurnState);
-  pi.on("agent_end", resetTurnState);
-
   pi.registerTool({
     name: TOOL_NAME,
     label: "Web Search",
     description:
-      "Search the public web and return a concise summary with sources. The default auto provider searches via the local OpenCLI browser bridge (Google, DuckDuckGo, Brave fallback), extracts page content with Defuddle or opencli web read, and summarizes with DeepSeek; URL-only queries use direct Defuddle/opencli extraction, and OpenCLI failures fall back to built-in DeepSeek server-side search. Set provider=codex to use the legacy Codex CLI path. Use fast mode for quick factual lookups and deep mode only when the user explicitly wants broader research. Freshness can be cached or live, with live preferred for clearly time-sensitive requests. Timeouts, provider behavior, and per-mode defaults are configurable via /web-search-settings. Output is truncated to Pi's standard limits when needed.",
+      "Search the public web and return a concise summary with sources. The default auto provider searches via the local OpenCLI browser bridge (Google, DuckDuckGo, Brave fallback), extracts page content with Defuddle or opencli web read, and summarizes with the active Pi model; URL-only queries use direct Defuddle/opencli extraction, and OpenCLI failures fall back to built-in DeepSeek server-side search. Use fast mode for quick factual lookups and deep mode only when the user explicitly wants broader research. Freshness can be cached or live, with live preferred for clearly time-sensitive requests. Timeouts, provider behavior, and per-mode defaults are configurable via /web-search-settings. Output is truncated to Pi's standard limits when needed.",
     parameters: Type.Object({
       query: Type.String({ description: "What to search for on the web" }),
       maxSources: Type.Optional(
@@ -108,15 +85,13 @@ export default function webSearchExtension(pi: ExtensionAPI) {
       const options: ExecuteWebSearchOptions = {
         cwd: ctx.cwd,
         settings: await loadSettings(),
-        turnState,
-        resolveDeepSeekApiKey: async () => {
-          const found = await findDeepSeekApiKey({
+        resolveDeepSeekApiKeys: async () =>
+          findDeepSeekApiKeys({
             getApiKeyForProvider: (provider) =>
               ctx.modelRegistry.getApiKeyForProvider(provider),
             env: process.env,
-          });
-          return found?.apiKey;
-        },
+          }),
+        completeSummary: createBuiltinSummaryCompletion(ctx),
       };
 
       if (signal) options.signal = signal;
@@ -147,9 +122,7 @@ export default function webSearchExtension(pi: ExtensionAPI) {
         );
       }
 
-      const details = result.details as
-        | Partial<CodexWebSearchDetails>
-        | undefined;
+      const details = result.details as Partial<WebSearchDetails> | undefined;
       if (!hasRenderableResultDetails(details)) {
         const content = result.content.find((part) => part.type === "text");
         const text = content?.type === "text" ? content.text : "";
@@ -175,7 +148,9 @@ export default function webSearchExtension(pi: ExtensionAPI) {
       let text = theme.fg(
         failure ? "warning" : "success",
         failure
-          ? `⚠ ${formatFailureLabel(failure)}`
+          ? details.sourceCount > 0
+            ? `⚠ ${formatFailureLabel(failure)} · ${details.sourceCount} unsummarized source${details.sourceCount === 1 ? "" : "s"}`
+            : `⚠ ${formatFailureLabel(failure)}`
           : `✓ ${details.sourceCount} source${details.sourceCount === 1 ? "" : "s"}`,
       );
       text += theme.fg(
@@ -185,14 +160,6 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 
       if (details.truncated) {
         text += theme.fg("warning", " (truncated)");
-      }
-
-      if (details.retry) {
-        text += theme.fg("warning", " (auto-escalated)");
-      }
-
-      if (details.modelFallback) {
-        text += theme.fg("warning", " (model fallback)");
       }
 
       if (details.defuddle) {
@@ -228,14 +195,6 @@ export default function webSearchExtension(pi: ExtensionAPI) {
       }
 
       text += `\n${theme.fg("muted", `Original request: ${details.query}`)}`;
-      if (details.retry) {
-        text += `\n${theme.fg("warning", formatRetrySummary(details.retry))}`;
-        text += `\n${theme.fg("dim", details.retry.fallbackReason)}`;
-      }
-      if (details.modelFallback) {
-        text += `\n${theme.fg("warning", `Ignored pinned model ${details.modelFallback.from}`)}`;
-        text += `\n${theme.fg("dim", details.modelFallback.reason)}`;
-      }
       if (details.failure) {
         text += `\n${theme.fg("warning", `Failure kind: ${details.failure.kind}`)}`;
         text += `\n${theme.fg("dim", details.failure.message)}`;
@@ -291,7 +250,7 @@ export default function webSearchExtension(pi: ExtensionAPI) {
 
   pi.registerCommand(SETTINGS_COMMAND, {
     description:
-      "Configure defaults, budgets, timeouts, and Defuddle behavior for the web_search tool",
+      "Configure search defaults, provider, and Defuddle behavior for the web_search tool",
     getArgumentCompletions: (prefix) => {
       const lowerPrefix = prefix.toLowerCase();
       const matches = SETTINGS_ARGUMENT_OPTIONS.filter((option) =>
@@ -395,55 +354,10 @@ async function handleSettingsCommand(
         return;
       }
 
-      case "default-max-sources": {
-        const maxSources = parseInteger(
-          value,
-          1,
-          MAX_ALLOWED_SOURCES,
-          "default max sources",
-        );
-        const saved = await saveSettings({
-          ...settings,
-          fastMaxSources: maxSources,
-          deepMaxSources: maxSources,
-        });
-        notify(
-          ctx,
-          `Fast and deep max sources updated to ${saved.fastMaxSources}.`,
-        );
-        return;
-      }
-
-      case "codex-model": {
-        const codexModel = asModel(value);
-        const saved = await saveSettings({ ...settings, codexModel });
-        notify(
-          ctx,
-          saved.codexModel
-            ? `Web search will run Codex with model ${saved.codexModel}.`
-            : "Web search model reset to the Codex config default.",
-        );
-        return;
-      }
-
       case "defuddle-mode": {
         const defuddleMode = parseDefuddleMode(value);
         const saved = await saveSettings({ ...settings, defuddleMode });
         notify(ctx, `Defuddle mode updated to ${saved.defuddleMode}.`);
-        return;
-      }
-
-      case "fast-timeout-ms": {
-        const fastTimeoutMs = parseTimeoutMs(value, "fast timeout");
-        const saved = await saveSettings({ ...settings, fastTimeoutMs });
-        notify(ctx, `Fast timeout updated to ${saved.fastTimeoutMs} ms.`);
-        return;
-      }
-
-      case "deep-timeout-ms": {
-        const deepTimeoutMs = parseTimeoutMs(value, "deep timeout");
-        const saved = await saveSettings({ ...settings, deepTimeoutMs });
-        notify(ctx, `Deep timeout updated to ${saved.deepTimeoutMs} ms.`);
         return;
       }
 
@@ -454,20 +368,6 @@ async function handleSettingsCommand(
           ctx,
           `Defuddle timeout updated to ${saved.defuddleTimeoutMs} ms.`,
         );
-        return;
-      }
-
-      case "fast-query-budget": {
-        const fastQueryBudget = parseQueryBudget(value, "fast query budget");
-        const saved = await saveSettings({ ...settings, fastQueryBudget });
-        notify(ctx, `Fast query budget updated to ${saved.fastQueryBudget}.`);
-        return;
-      }
-
-      case "deep-query-budget": {
-        const deepQueryBudget = parseQueryBudget(value, "deep query budget");
-        const saved = await saveSettings({ ...settings, deepQueryBudget });
-        notify(ctx, `Deep query budget updated to ${saved.deepQueryBudget}.`);
         return;
       }
 
@@ -492,10 +392,7 @@ async function openSettingsDialog(ctx: ExtensionCommandContext): Promise<void> {
         "Show current settings",
         `Search provider → ${settings.provider}`,
         `Search defaults → mode ${settings.defaultMode}, fast ${settings.fastFreshness}/${settings.fastMaxSources}, deep ${settings.deepFreshness}/${settings.deepMaxSources}`,
-        `Codex runtime → model ${formatCodexModel(settings.codexModel)}`,
         `Defuddle behavior → ${settings.defuddleMode}`,
-        `Timeouts → fast ${settings.fastTimeoutMs} ms, deep ${settings.deepTimeoutMs} ms, Defuddle ${settings.defuddleTimeoutMs} ms`,
-        `Query budgets → fast ${settings.fastQueryBudget}, deep ${settings.deepQueryBudget}`,
         "Reset to defaults",
       ],
     );
@@ -517,28 +414,8 @@ async function openSettingsDialog(ctx: ExtensionCommandContext): Promise<void> {
       continue;
     }
 
-    if (choice.startsWith("Codex runtime")) {
-      const value = await ctx.ui.input(
-        "Codex search model\nPassed to `codex exec -m`. Use `inherit` to follow ~/.codex/config.toml. Models that cannot use the hosted web_search tool perform no search at all.",
-        settings.codexModel || "inherit",
-      );
-      if (!value) continue;
-      await handleSettingsCommand(`codex-model ${value}`, ctx);
-      continue;
-    }
-
     if (choice.startsWith("Defuddle behavior")) {
       await openDefuddleSettingsDialog(ctx);
-      continue;
-    }
-
-    if (choice.startsWith("Timeouts")) {
-      await openTimeoutSettingsDialog(ctx);
-      continue;
-    }
-
-    if (choice.startsWith("Query budgets")) {
-      await openQueryBudgetSettingsDialog(ctx);
       continue;
     }
 
@@ -555,10 +432,9 @@ async function openProviderSettingsDialog(
   const choice = await ctx.ui.select(
     `Search provider\nCurrent: ${settings.provider}`,
     [
-      "auto — OpenCLI search + DeepSeek summary, built-in DeepSeek search fallback",
-      "opencli — OpenCLI search + DeepSeek summary only",
+      "auto — OpenCLI search + active Pi model summary, built-in DeepSeek search fallback",
+      "opencli — OpenCLI search + active Pi model summary only",
       "deepseek — built-in DeepSeek server-side search only",
-      "codex — legacy Codex CLI pipeline",
     ],
   );
   if (!choice) return;
@@ -566,9 +442,7 @@ async function openProviderSettingsDialog(
     ? "opencli"
     : choice.startsWith("deepseek")
       ? "deepseek"
-      : choice.startsWith("codex")
-        ? "codex"
-        : "auto";
+      : "auto";
   await handleSettingsCommand(`provider ${provider}`, ctx);
 }
 
@@ -663,113 +537,35 @@ async function openDefuddleSettingsDialog(
   while (true) {
     const settings = await loadSettings();
     const choice = await ctx.ui.select(
-      "Defuddle behavior\nControls direct URL extraction and optional single-URL fallback after Codex fails.",
-      [`Mode → ${settings.defuddleMode}`, "Back"],
-    );
-
-    if (!choice || choice === "Back") return;
-
-    const mode = await ctx.ui.select(
-      "Choose the Defuddle mode\nDirect only affects URL-only queries. Fallback stays restricted to single-URL extraction-style requests.",
+      "Defuddle behavior\nControls direct extraction and page content parsing.",
       [
-        "off — never use Defuddle",
-        "direct — use Defuddle immediately for URL-only queries",
-        "fallback — only try Defuddle after Codex fails on supported extraction requests",
-        "both — allow direct URL extraction and supported fallback",
-      ],
-    );
-
-    if (!mode) continue;
-
-    const nextMode = mode.startsWith("off")
-      ? "off"
-      : mode.startsWith("direct")
-        ? "direct"
-        : mode.startsWith("fallback")
-          ? "fallback"
-          : "both";
-    await handleSettingsCommand(`defuddle-mode ${nextMode}`, ctx);
-  }
-}
-
-async function openTimeoutSettingsDialog(
-  ctx: ExtensionCommandContext,
-): Promise<void> {
-  while (true) {
-    const settings = await loadSettings();
-    const choice = await ctx.ui.select(
-      "Timeouts\nHow long each backend gets before the run is cancelled.",
-      [
-        `Fast timeout → ${settings.fastTimeoutMs} ms`,
-        `Deep timeout → ${settings.deepTimeoutMs} ms`,
-        `Defuddle timeout → ${settings.defuddleTimeoutMs} ms`,
+        `Mode → ${settings.defuddleMode}`,
+        `Timeout → ${settings.defuddleTimeoutMs} ms`,
         "Back",
       ],
     );
 
     if (!choice || choice === "Back") return;
 
-    if (choice.startsWith("Fast timeout")) {
-      const value = await ctx.ui.input(
-        "Fast timeout (ms)\nShorter limits keep quick lookups snappy.",
-        String(settings.fastTimeoutMs),
+    if (choice.startsWith("Mode")) {
+      const mode = await ctx.ui.select("Choose the Defuddle mode", [
+        "on — use Defuddle",
+        "off — never use Defuddle",
+      ]);
+      if (!mode) continue;
+      await handleSettingsCommand(
+        `defuddle-mode ${mode.startsWith("off") ? "off" : "on"}`,
+        ctx,
       );
-      if (!value) continue;
-      await handleSettingsCommand(`fast-timeout-ms ${value}`, ctx);
-      continue;
-    }
-
-    if (choice.startsWith("Deep timeout")) {
-      const value = await ctx.ui.input(
-        "Deep timeout (ms)\nLonger limits give Codex more room for broader research.",
-        String(settings.deepTimeoutMs),
-      );
-      if (!value) continue;
-      await handleSettingsCommand(`deep-timeout-ms ${value}`, ctx);
       continue;
     }
 
     const value = await ctx.ui.input(
-      "Defuddle timeout (ms)\nApplies only when Defuddle is used.",
+      "Defuddle timeout (ms)\nApplies when Defuddle is used.",
       String(settings.defuddleTimeoutMs),
     );
     if (!value) continue;
     await handleSettingsCommand(`defuddle-timeout-ms ${value}`, ctx);
-  }
-}
-
-async function openQueryBudgetSettingsDialog(
-  ctx: ExtensionCommandContext,
-): Promise<void> {
-  while (true) {
-    const settings = await loadSettings();
-    const choice = await ctx.ui.select(
-      "Query budgets\nLimits how many distinct web searches Codex can issue per run.",
-      [
-        `Fast query budget → ${settings.fastQueryBudget}`,
-        `Deep query budget → ${settings.deepQueryBudget}`,
-        "Back",
-      ],
-    );
-
-    if (!choice || choice === "Back") return;
-
-    if (choice.startsWith("Fast query budget")) {
-      const value = await ctx.ui.input(
-        "Fast query budget\nFast mode warns near the limit and may auto-escalate once when defaults are in use.",
-        String(settings.fastQueryBudget),
-      );
-      if (!value) continue;
-      await handleSettingsCommand(`fast-query-budget ${value}`, ctx);
-      continue;
-    }
-
-    const value = await ctx.ui.input(
-      "Deep query budget\nIncrease this only when you want deeper Codex research loops.",
-      String(settings.deepQueryBudget),
-    );
-    if (!value) continue;
-    await handleSettingsCommand(`deep-query-budget ${value}`, ctx);
   }
 }
 
@@ -780,7 +576,7 @@ function buildSettingsHelp(settings: WebSearchSettings): string {
     "",
     "Commands:",
     "Provider:",
-    `/${SETTINGS_COMMAND} provider <auto|opencli|deepseek|codex>`,
+    `/${SETTINGS_COMMAND} provider <auto|opencli|deepseek>`,
     "",
     "Search defaults:",
     `/${SETTINGS_COMMAND} default-mode <fast|deep>`,
@@ -788,22 +584,10 @@ function buildSettingsHelp(settings: WebSearchSettings): string {
     `/${SETTINGS_COMMAND} deep-freshness <cached|live>`,
     `/${SETTINGS_COMMAND} fast-max-sources <1-${MAX_ALLOWED_SOURCES}>`,
     `/${SETTINGS_COMMAND} deep-max-sources <1-${MAX_ALLOWED_SOURCES}>`,
-    `/${SETTINGS_COMMAND} default-max-sources <1-${MAX_ALLOWED_SOURCES}>  (legacy alias: sets both)`,
-    "",
-    "Codex runtime:",
-    `/${SETTINGS_COMMAND} codex-model <model|inherit>`,
     "",
     "Defuddle behavior:",
-    `/${SETTINGS_COMMAND} defuddle-mode <off|direct|fallback|both>`,
-    "",
-    "Timeouts:",
-    `/${SETTINGS_COMMAND} fast-timeout-ms <${MIN_TIMEOUT_MS}-${MAX_TIMEOUT_MS}>`,
-    `/${SETTINGS_COMMAND} deep-timeout-ms <${MIN_TIMEOUT_MS}-${MAX_TIMEOUT_MS}>`,
+    `/${SETTINGS_COMMAND} defuddle-mode <off|on>`,
     `/${SETTINGS_COMMAND} defuddle-timeout-ms <${MIN_TIMEOUT_MS}-${MAX_TIMEOUT_MS}>`,
-    "",
-    "Query budgets:",
-    `/${SETTINGS_COMMAND} fast-query-budget <${MIN_QUERY_BUDGET}-${MAX_QUERY_BUDGET}>`,
-    `/${SETTINGS_COMMAND} deep-query-budget <${MIN_QUERY_BUDGET}-${MAX_QUERY_BUDGET}>`,
     "",
     `/${SETTINGS_COMMAND} status`,
     `/${SETTINGS_COMMAND} reset`,
@@ -823,16 +607,11 @@ function splitArgs(args: string): [string, string] {
 }
 
 function parseProvider(value: string): WebSearchProvider {
-  if (
-    value === "auto" ||
-    value === "opencli" ||
-    value === "deepseek" ||
-    value === "codex"
-  ) {
+  if (value === "auto" || value === "opencli" || value === "deepseek") {
     return value;
   }
   throw new Error(
-    `Invalid provider: ${value}. Expected auto, opencli, deepseek, or codex.`,
+    `Invalid provider: ${value}. Expected auto, opencli, or deepseek.`,
   );
 }
 
@@ -851,25 +630,14 @@ function parseFreshness(value: string): SearchFreshness {
 }
 
 function parseDefuddleMode(value: string): DefuddleMode {
-  if (
-    value === "off" ||
-    value === "direct" ||
-    value === "fallback" ||
-    value === "both"
-  ) {
+  if (value === "off" || value === "on") {
     return value;
   }
-  throw new Error(
-    `Invalid Defuddle mode: ${value}. Expected off, direct, fallback, or both.`,
-  );
+  throw new Error(`Invalid Defuddle mode: ${value}. Expected off or on.`);
 }
 
 function parseTimeoutMs(value: string, label: string): number {
   return parseInteger(value, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, label);
-}
-
-function parseQueryBudget(value: string, label: string): number {
-  return parseInteger(value, MIN_QUERY_BUDGET, MAX_QUERY_BUDGET, label);
 }
 
 function parseInteger(
@@ -901,8 +669,8 @@ function notify(
 }
 
 function hasRenderableResultDetails(
-  details: Partial<CodexWebSearchDetails> | undefined,
-): details is CodexWebSearchDetails {
+  details: Partial<WebSearchDetails> | undefined,
+): details is WebSearchDetails {
   return (
     !!details &&
     (details.mode === "fast" || details.mode === "deep") &&
@@ -920,7 +688,7 @@ function hasRenderableResultDetails(
 }
 
 function formatCollapsedResultDetail(
-  details: CodexWebSearchDetails,
+  details: WebSearchDetails,
   pageActions: string[],
 ): string | undefined {
   if (details.failure) {
@@ -1002,7 +770,7 @@ function renderProgress(
   return text;
 }
 
-function formatFailureLabel(failure: CodexFailureDetails): string {
+function formatFailureLabel(failure: WebSearchFailureDetails): string {
   switch (failure.kind) {
     case "transport":
       return "Web search transport issue";
@@ -1010,48 +778,15 @@ function formatFailureLabel(failure: CodexFailureDetails): string {
       return "Web search rate-limited";
     case "timeout":
       return "Web search timed out";
-    case "budget":
-      return "Web search budget exhausted";
-    case "schema":
-    case "empty_result":
-      return "Web search returned no usable result";
     case "search_unavailable":
       return "Web search ran without searching";
     case "auth":
       return "Web search authentication issue";
     case "missing_cli":
       return "Web search command not found";
-    case "local_config":
-      return "Web search misconfigured";
-    case "cancelled":
-      return "Web search cancelled";
     default:
       return "Web search degraded";
   }
-}
-
-function formatRetrySummary(retry: RetryProvenance): string {
-  if (/budget/i.test(retry.fallbackReason)) {
-    return `Auto-escalated to deep/live after fast/${retry.originalFreshness} hit its query budget`;
-  }
-
-  if (/timed out/i.test(retry.fallbackReason)) {
-    return `Auto-escalated to deep/live after fast/${retry.originalFreshness} timed out`;
-  }
-
-  if (
-    /reconnect|reconnecting|websocket|transport|stream disconnected/i.test(
-      retry.fallbackReason,
-    )
-  ) {
-    return `Auto-escalated to deep/live after fast/${retry.originalFreshness} lost its Codex transport`;
-  }
-
-  if (/rate limit|too many requests|quota|429/i.test(retry.fallbackReason)) {
-    return `Auto-escalated to deep/live after fast/${retry.originalFreshness} hit a rate limit`;
-  }
-
-  return `Retried as deep/live after fast/${retry.originalFreshness} failed`;
 }
 
 function looksLikeFailureText(text: string): boolean {

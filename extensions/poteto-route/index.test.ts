@@ -54,7 +54,11 @@ const loadCatalog = (): Catalog => {
   return validated.catalog;
 };
 
-const roots = [join(repoRoot, ".pi/skills"), join(repoRoot, ".agents/skills")];
+const roots = [
+  join(repoRoot, ".pi/skills"),
+  join(repoRoot, ".agents/skills"),
+  join(repoRoot, "skills"),
+];
 
 describe("catalog integrity", () => {
   const catalog = loadCatalog();

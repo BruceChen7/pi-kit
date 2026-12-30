@@ -124,19 +124,27 @@ describe("install-plugins.sh", () => {
     ).toBe(fs.realpathSync(path.join(libraryDir, "sample-package")));
   });
 
-  it("removes the legacy plugin-toggle bootstrap symlink", () => {
+  it("removes legacy plugin-toggle and skill-toggle symlinks from library and global dirs", () => {
     const home = createTempDir();
+    const staleSourceRoot = createTempDir();
+    const libraryDir = path.join(home, ".agents", "pi-plugins");
     const globalExtensionsDir = path.join(home, ".pi", "agent", "extensions");
-    const legacyLink = path.join(globalExtensionsDir, "plugin-toggle");
+    fs.mkdirSync(libraryDir, { recursive: true });
     fs.mkdirSync(globalExtensionsDir, { recursive: true });
-    fs.symlinkSync(
-      path.join(repoRoot, "extensions", "plugin-toggle"),
-      legacyLink,
-    );
+
+    for (const name of ["plugin-toggle", "skill-toggle"]) {
+      const staleSource = path.join(staleSourceRoot, "extensions", name);
+      fs.mkdirSync(staleSource, { recursive: true });
+      fs.symlinkSync(staleSource, path.join(globalExtensionsDir, name));
+      fs.symlinkSync(staleSource, path.join(libraryDir, name));
+    }
 
     runInstall(home);
 
+    expect(fs.readdirSync(libraryDir)).not.toContain("plugin-toggle");
+    expect(fs.readdirSync(libraryDir)).not.toContain("skill-toggle");
     expect(fs.readdirSync(globalExtensionsDir)).not.toContain("plugin-toggle");
+    expect(fs.readdirSync(globalExtensionsDir)).not.toContain("skill-toggle");
   });
 
   it("installs review as a directory symlink so sibling modules stay reachable", () => {

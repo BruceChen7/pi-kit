@@ -24,7 +24,7 @@ Health-check and repair the wiki. Runs twelve checks in sequence — each builds
 
 ## Path Resolution
 
-This skill lives in the `pi-kit` repository at `skills/knowledge-wiki/lint/`. It is installed into your project's `.pi/skills/` via a **two-level symlink chain** (project → `~/.agents/me-skills/` → `pi-kit/skills/...`).
+This skill lives in the `pi-kit` repository at `skills/knowledge-wiki/lint/`. It is installed into your user skills directory (`~/.pi/agent/skills/`) via a **symlink chain** (`~/.pi/agent/skills/` → `~/.agents/me-skills/` or directly to `pi-kit/skills/...`).
 
 Resolve every local path (`./*.mjs`, `../state/*.mjs`, `../concept/*.mjs`, `../summary/*.mjs`, `./lib/*.mjs`) relative to the source skill directory (`pi-kit/skills/knowledge-wiki/lint/`).
 

@@ -168,7 +168,7 @@ npx vitest run scripts/pstack-skills.test.ts
 
 ```bash
 ./skills/migrate.sh import
-ls -l ~/.agents/me-skills/<name> .pi/skills/<name>
+ls -l ~/.agents/me-skills/<name> ~/.pi/agent/skills/<name>
 ```
 
 两条链接的 target 都要存在。

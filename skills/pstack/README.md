@@ -57,10 +57,8 @@
 
 ```bash
 # 1. 去掉 skills/skills.txt 里本组十八行
-# 2. 重建链接，清掉 me-skills 中不再被引用的条目
+# 2. 重建链接，清掉 me-skills 与 ~/.pi/agent/skills 中不再被引用的条目
 ./skills/migrate.sh import
 # 3. 删源码与入口
 rm -rf skills/pstack prompts/poteto.md
-# 4. 删掉 .pi/skills 下的悬空链接
-find .pi/skills -maxdepth 1 -type l ! -exec test -e {} \; -delete
 ```

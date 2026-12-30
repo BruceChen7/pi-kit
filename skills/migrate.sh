@@ -22,11 +22,13 @@ ME_SKILLS_DIR="$HOME/.agents/me-skills"
 GIT_CLONE_BASE_DIR="$HOME/.agents/git-skills"
 PI_KIT_PROMPTS_DIR="$SCRIPT_DIR/../prompts"
 PI_PROMPTS_DIR="$HOME/.pi/agent/prompts"
+PI_SKILLS_DIR="$HOME/.pi/agent/skills"
 
 # Tracks what the current import run references, so cleanup_removed_skills
 # knows which installed artifacts are still wanted.
 referenced_repos=()
 referenced_local_names=()
+referenced_skill_names=()
 
 # Colors for output
 RED='\033[0;31m'
@@ -302,15 +304,39 @@ install_local_skill_dependencies() {
     fi
 }
 
-# Import skills: clone GitHub repos and symlink local repo skills into me-skills.
+link_user_skill() {
+    local skill_name="$1"
+    local skill_source="$2"
+    local user_link="$PI_SKILLS_DIR/$skill_name"
+
+    mkdir -p "$PI_SKILLS_DIR"
+    if [ -L "$user_link" ]; then
+        local current_target
+        current_target=$(resolve_path "$user_link" 2>/dev/null || true)
+        if [ -n "$current_target" ] && [ "$current_target" = "$(resolve_path "$skill_source")" ]; then
+            return 0
+        fi
+    fi
+    if [ -e "$user_link" ] || [ -L "$user_link" ]; then
+        log_warn "Skipping existing user skill: $skill_name"
+        return 0
+    fi
+
+    ln -s "$skill_source" "$user_link"
+    log_info "Linked user skill: $skill_name -> $skill_source"
+}
+
+# Import skills: clone GitHub repos, symlink local skills into me-skills,
+# and expose every installed skill in the user skills directory.
 import_skills() {
     local import_message
     import_message="Importing prompts to $PI_PROMPTS_DIR, GitHub skills to $GIT_CLONE_BASE_DIR"
-    import_message="$import_message, and local skills to $ME_SKILLS_DIR..."
+    import_message="$import_message, local skills to $ME_SKILLS_DIR, and user skills to $PI_SKILLS_DIR..."
     log_info "$import_message"
 
     ensure_git_clone_dir
     mkdir -p "$ME_SKILLS_DIR"
+    mkdir -p "$PI_SKILLS_DIR"
     install_pi_kit_prompts
 
     local skipped=()
@@ -319,6 +345,7 @@ import_skills() {
 
     referenced_repos=()
     referenced_local_names=()
+    referenced_skill_names=()
 
     while IFS='|' read -r skill_name repo_url repo_path; do
         if [ -z "$skill_name" ]; then
@@ -351,8 +378,10 @@ import_skills() {
                 log_warn "Local skill name mismatch ($skill_name vs $resolved_name), using $resolved_name"
             fi
             referenced_local_names+=("$resolved_name")
+            referenced_skill_names+=("$resolved_name")
 
             install_local_skill_dependencies "$local_skill_dir" "$resolved_name"
+            link_user_skill "$resolved_name" "$local_skill_dir"
 
             local skill_symlink_path="$ME_SKILLS_DIR/$resolved_name"
             if [ -e "$skill_symlink_path" ] || [ -L "$skill_symlink_path" ]; then
@@ -389,7 +418,14 @@ import_skills() {
                 continue
             fi
 
-            log_info "GitHub skill available from library: $skill_name -> $skill_source"
+            local resolved_name
+            if ! resolved_name=$(extract_skill_name "$skill_source"); then
+                resolved_name="$skill_name"
+            fi
+            referenced_skill_names+=("$resolved_name")
+            link_user_skill "$resolved_name" "$skill_source"
+
+            log_info "GitHub skill available from library: $skill_source"
         else
             log_warn "No git repo specified for: $skill_name"
         fi
@@ -407,7 +443,7 @@ import_skills() {
 # Uninstall skills that are no longer listed in skills.txt:
 #   - git-skills repos whose origin URL is no longer referenced
 #   - me-skills symlinks for local skills that are no longer referenced
-#   - .pi/skills symlinks left dangling by the removals above
+#   - user skills symlinks for declared skills that are no longer referenced
 #
 # Safety: only artifacts whose entry is (or was) declared in skills.txt are
 # removed. Anything never declared (e.g. manually cloned repos or personal
@@ -502,17 +538,39 @@ cleanup_removed_skills() {
         done
     fi
 
-    # Remove .pi/skills symlinks left dangling by the removals above.
-    local pi_skills_dir="$local_repo_root/.pi/skills"
-    if [ -d "$pi_skills_dir" ]; then
-        local entry
-        for entry in "$pi_skills_dir"/*; do
-            [ -e "$entry" ] || [ -L "$entry" ] || continue
-            if [ -L "$entry" ] && [ ! -e "$entry" ]; then
-                rm "$entry"
-                log_info "Removed broken .pi/skills link: $(basename "$entry")"
-            elif [ ! -L "$entry" ]; then
-                log_warn "Skipping non-symlink entry in .pi/skills (manual review): $(basename "$entry")"
+    # Remove user skills symlinks for declared skills that are no longer referenced.
+    if [ -d "$PI_SKILLS_DIR" ]; then
+        local user_entry
+        for user_entry in "$PI_SKILLS_DIR"/*; do
+            [ -e "$user_entry" ] || [ -L "$user_entry" ] || continue
+            [ -L "$user_entry" ] || continue
+
+            local user_link_name
+            user_link_name=$(basename "$user_entry")
+
+            if array_contains "$user_link_name" "${referenced_skill_names[@]}"; then
+                continue
+            fi
+
+            local user_link_target
+            user_link_target=$(resolve_path "$user_entry" 2>/dev/null || true)
+            if [ -n "$user_link_target" ] && \
+               ! is_path_within_root "$user_link_target" "$local_repo_root" && \
+               ! is_path_within_root "$user_link_target" "$GIT_CLONE_BASE_DIR" && \
+               ! is_path_within_root "$user_link_target" "$ME_SKILLS_DIR"; then
+                continue
+            fi
+
+            if ! array_contains "$user_link_name" "${declared_names[@]}"; then
+                log_warn "Keeping user skill link $user_link_name: not declared in skills.txt (remove manually if stale)"
+                continue
+            fi
+
+            rm "$user_entry"
+            if [ -n "$user_link_target" ]; then
+                log_info "Uninstalled user skill: $user_link_name (no longer in skills.txt)"
+            else
+                log_info "Uninstalled user skill: $user_link_name (broken link, no longer in skills.txt)"
             fi
         done
     fi

@@ -190,22 +190,23 @@ prune_broken_plugin_symlinks() {
     done
 }
 
-# plugin-toggle was removed from the repo. Drop its old global bootstrap symlink
-# so pi no longer tries to load a missing extension on every start.
-prune_legacy_plugin_toggle_symlink() {
-    local link="$GLOBAL_EXTENSION_DIR/plugin-toggle"
-
-    [ -L "$link" ] || return 0
-
-    local target
-    target="$(readlink "$link")"
-    case "$target" in
-        */extensions/plugin-toggle)
-            rm -f "$link"
-            mark_removed_item "plugin-toggle => $GLOBAL_EXTENSION_DIR"
-            echo -e "${YELLOW}−${NC} Removed legacy plugin-toggle symlink: $target"
-            ;;
-    esac
+# Toggle extensions removed from the repo. Drop their old library/global
+# symlinks even when another checkout still has the source directory.
+prune_legacy_toggle_symlinks() {
+    local name link target
+    for name in plugin-toggle skill-toggle; do
+        for link in "$LIBRARY_DIR/$name" "$GLOBAL_EXTENSION_DIR/$name"; do
+            [ -L "$link" ] || continue
+            target="$(readlink "$link")"
+            case "$target" in
+                */extensions/"$name"|*/extensions/"$name"/)
+                    rm -f "$link"
+                    mark_removed_item "$name => $(dirname "$link")"
+                    echo -e "${YELLOW}−${NC} Removed legacy $name symlink: $target"
+                    ;;
+            esac
+        done
+    done
 }
 
 install_shared_symlink() {
@@ -400,7 +401,7 @@ if [ "$SCOPE" = "library" ]; then
     prune_broken_plugin_symlinks "$LIBRARY_DIR"
     echo ""
     echo "Bootstrapping global extensions..."
-    prune_legacy_plugin_toggle_symlink
+    prune_legacy_toggle_symlinks
     install_symlink "$EXTENSIONS_DIR/auto-trust-work" "auto-trust-work" "$GLOBAL_EXTENSION_DIR"
     install_shared_symlink "$HOME/.pi/agent"
     install_shared_symlink "$GLOBAL_EXTENSION_DIR"

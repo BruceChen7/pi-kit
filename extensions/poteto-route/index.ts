@@ -59,6 +59,7 @@ export function skillRoots(cwd: string): string[] {
   return [
     join(cwd, ".pi", "skills"),
     join(cwd, ".agents", "skills"),
+    join(homedir(), ".pi", "agent", "skills"),
     join(homedir(), ".agents", "me-skills"),
   ];
 }

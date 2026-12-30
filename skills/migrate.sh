@@ -316,8 +316,12 @@ link_user_skill() {
         if [ -n "$current_target" ] && [ "$current_target" = "$(resolve_path "$skill_source")" ]; then
             return 0
         fi
+        rm "$user_link"
+        ln -s "$skill_source" "$user_link"
+        log_info "Updated user skill: $skill_name -> $skill_source"
+        return 0
     fi
-    if [ -e "$user_link" ] || [ -L "$user_link" ]; then
+    if [ -e "$user_link" ]; then
         log_warn "Skipping existing user skill: $skill_name"
         return 0
     fi

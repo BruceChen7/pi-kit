@@ -76,10 +76,10 @@ recall|local|skills/pstack/recall
 figure-it-out|local|skills/pstack/figure-it-out
 # https://github.com/mattpocock/skills (v1.1.0+)
 wayfinder|local|skills/wayfinder
-opencli-usage|local|skills/opencli-usage
-opencli-browser|local|skills/opencli-browser
-opencli-autofix|local|skills/opencli-autofix
-opencli-adapter-author|local|skills/opencli-adapter-author
+opencli-usage|https://github.com/jackwener/opencli.git|skills/opencli-usage
+opencli-browser|https://github.com/jackwener/opencli.git|skills/opencli-browser
+opencli-autofix|https://github.com/jackwener/opencli.git|skills/opencli-autofix
+opencli-adapter-author|https://github.com/jackwener/opencli.git|skills/opencli-adapter-author
 # knowledge-wiki — wiki knowledge base management skills for qmd
 knowledge-wiki-summary|local|skills/knowledge-wiki/summary
 knowledge-wiki-concept|local|skills/knowledge-wiki/concept

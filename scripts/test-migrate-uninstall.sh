@@ -65,6 +65,7 @@ ln -s "$KIT_DIR/skills/ghost" "$HOME_DIR/.agents/me-skills/ghost"
 ln -s "$KIT_DIR/skills/fake-b" "$HOME_DIR/.pi/agent/skills/fake-b"
 ln -s "$HOME_DIR/.agents/git-skills/fake-h/skills/fake-h" "$HOME_DIR/.pi/agent/skills/fake-h"
 ln -s "$T/outside/external-skill" "$HOME_DIR/.pi/agent/skills/external"
+ln -s "$T/outside/removed-fake-a" "$HOME_DIR/.pi/agent/skills/fake-a"
 
 failures=0
 check() {
@@ -90,6 +91,7 @@ check "me fake-b removed (commented)"     [ ! -e "$HOME_DIR/.agents/me-skills/fa
 check "me personal kept (not declared)"   [ -L "$HOME_DIR/.agents/me-skills/personal" ]
 check "me ghost kept (not declared)"      [ -L "$HOME_DIR/.agents/me-skills/ghost" ]
 check "user fake-a linked (active)"       [ -L "$HOME_DIR/.pi/agent/skills/fake-a" ]
+check "user fake-a repointed to source"   [ "$(readlink "$HOME_DIR/.pi/agent/skills/fake-a")" = "$(cd "$KIT_DIR" && pwd -P)/skills/fake-a" ]
 check "user fake-g linked (active)"       [ -L "$HOME_DIR/.pi/agent/skills/fake-g" ]
 check "user fake-b removed (commented)"   [ ! -L "$HOME_DIR/.pi/agent/skills/fake-b" ]
 check "user fake-h removed (commented)"   [ ! -L "$HOME_DIR/.pi/agent/skills/fake-h" ]

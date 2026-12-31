@@ -24,7 +24,6 @@ import {
   renewLease,
 } from "./lease.js";
 import {
-  footerText,
   type InboxState,
   initialInboxState,
   isCurrentRun,
@@ -48,7 +47,6 @@ import {
   recordDesignOwner,
 } from "./owner.js";
 
-const STATUS_KEY = "sheet";
 const USAGE = "usage: /sheet <status | inbox <on|off>>";
 const MCP_DESCRIPTION =
   "Sheet: local-first infinite-canvas design app — read/edit designs, comments, frames, screenshots and exports";
@@ -59,7 +57,6 @@ type NotifyLevel = "info" | "warning" | "error";
 
 type ShellContext = {
   ui: {
-    setStatus(key: string, text?: string): void;
     notify(message: string, level?: NotifyLevel): void;
   };
   isIdle?: () => boolean;
@@ -105,14 +102,9 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
       state: initialInboxState(initialConfig?.inbox ?? false),
     };
 
-    const render = (ctx: ShellContext): void => {
-      ctx.ui.setStatus(STATUS_KEY, footerText(runtime.state));
-    };
-
-    const transition = (next: InboxState, ctx: ShellContext): void => {
+    const transition = (next: InboxState): void => {
       if (next === runtime.state) return;
       runtime.state = next;
-      render(ctx);
     };
 
     const cancelTimer = (): void => {
@@ -125,10 +117,10 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
       if (lease) releaseLease(lease, { now: now() });
     };
 
-    const stopInbox = (ctx: ShellContext, enabled: boolean): void => {
+    const stopInbox = (enabled: boolean): void => {
       cancelTimer();
       releaseStateLease();
-      transition(stopInboxState(runtime.state, enabled), ctx);
+      transition(stopInboxState(runtime.state, enabled));
     };
 
     const backfillOwnership = (ctx: ShellContext, url: string): void => {
@@ -148,7 +140,7 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
     const startInbox = (config: SheetConfig, ctx: ShellContext): void => {
       cancelTimer();
       releaseStateLease();
-      transition(startInboxState(runtime.state, config.inbox), ctx);
+      transition(startInboxState(runtime.state, config.inbox));
       const generation = runtime.state.generation;
       if (!isCurrentRun(runtime.state, generation)) return;
 
@@ -170,7 +162,7 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
       };
 
       const clearLeaseState = (): void => {
-        transition(tickWithLease(runtime.state, generation, null), ctx);
+        transition(tickWithLease(runtime.state, generation, null));
       };
 
       const dropStateLease = (): void => {
@@ -211,12 +203,12 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
                 ttlMs: leaseTtlMs,
               });
               if (acquired.kind === "held") {
-                transition(tickStandby(runtime.state, generation), ctx);
+                transition(tickStandby(runtime.state, generation));
                 return;
               }
               lease = acquired.lease;
               fallbackActive = true;
-              transition(tickWithLease(runtime.state, generation, lease), ctx);
+              transition(tickWithLease(runtime.state, generation, lease));
             }
           } else {
             if (lease) {
@@ -241,10 +233,7 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
               if (acquired.kind === "acquired") {
                 lease = acquired.lease;
                 fallbackActive = true;
-                transition(
-                  tickWithLease(runtime.state, generation, lease),
-                  ctx,
-                );
+                transition(tickWithLease(runtime.state, generation, lease));
               }
             }
           }
@@ -272,10 +261,10 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
           const toProcess = [...mine, ...(fallbackActive ? unowned : [])];
           if (toProcess.length === 0) {
             if (designs.length === 0) {
-              transition(tickSucceeded(runtime.state, generation, 0), ctx);
+              transition(tickSucceeded(runtime.state, generation, 0));
             } else {
               if (leaseOf(runtime.state)) dropStateLease();
-              transition(tickStandby(runtime.state, generation), ctx);
+              transition(tickStandby(runtime.state, generation));
             }
             return;
           }
@@ -336,17 +325,13 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
             (fallbackActive && unowned.length > 0 ? unowned.length : 0);
           if (reportCount === 0 && designs.length > 0) {
             if (leaseOf(runtime.state)) dropStateLease();
-            transition(tickStandby(runtime.state, generation), ctx);
+            transition(tickStandby(runtime.state, generation));
           } else {
-            transition(
-              tickSucceeded(runtime.state, generation, reportCount),
-              ctx,
-            );
+            transition(tickSucceeded(runtime.state, generation, reportCount));
           }
         } catch (error) {
           transition(
             tickFailed(runtime.state, generation, errorMessage(error)),
-            ctx,
           );
         } finally {
           if (isCurrentRun(runtime.state, generation)) {
@@ -402,7 +387,7 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
           if (on) {
             startInbox(next, ctx);
           } else {
-            stopInbox(ctx, false);
+            stopInbox(false);
           }
           ctx.ui.notify(`sheet inbox ${on ? "on" : "off"}`, "info");
           return;
@@ -447,12 +432,12 @@ export function createSheetExtension(options: SheetExtensionOptions = {}) {
       if (loaded.config.inbox) {
         startInbox(loaded.config, ctx);
       } else {
-        stopInbox(ctx, false);
+        stopInbox(false);
       }
     });
 
-    pi.on("session_shutdown", (_event, ctx) => {
-      stopInbox(ctx, isInboxEnabled(runtime.state));
+    pi.on("session_shutdown", () => {
+      stopInbox(isInboxEnabled(runtime.state));
     });
   };
 }

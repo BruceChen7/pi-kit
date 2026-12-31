@@ -226,6 +226,19 @@ describe("sheet extension wiring", () => {
     );
     expect(h.mcpServers[0]?.config.url).toBe(DEFAULT_URL);
   });
+
+  it("keeps inbox state out of the footer", async () => {
+    const file = tempConfigPath();
+    writeInboxConfig(file);
+    const h = harness(
+      file,
+      sheetServer({ designs: [], comments: {} }).fetchImpl,
+    );
+    await startSession(h);
+    await h.commands.get("sheet").handler("status", h.ctx);
+    await h.commands.get("sheet").handler("inbox off", h.ctx);
+    expect(h.setStatus).not.toHaveBeenCalled();
+  });
 });
 
 describe("sheet inbox polling", () => {
@@ -254,10 +267,6 @@ describe("sheet inbox polling", () => {
         args: { designId: "design_1", status: "open" },
       },
     ]);
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · 1 designs",
-    );
   });
 
   it("ignores threads assigned to other agents, open threads and live leases", async () => {
@@ -288,10 +297,6 @@ describe("sheet inbox polling", () => {
     await startSession(h);
 
     expect(h.sendUserMessage).not.toHaveBeenCalled();
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · 1 designs",
-    );
   });
 
   it("dedupes repeated polls until a new reply arrives", async () => {
@@ -420,10 +425,6 @@ describe("sheet inbox polling", () => {
     await startSession(h);
 
     expect(h.sendUserMessage).not.toHaveBeenCalled();
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · offline",
-    );
     expect(h.scheduled[0]?.ms).toBe(2000);
     await h.commands.get("sheet").handler("status", h.ctx);
     expect(h.notify).toHaveBeenCalledWith(
@@ -433,10 +434,6 @@ describe("sheet inbox polling", () => {
 
     failing = false;
     await runNextTick(h);
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · 1 designs",
-    );
   });
 
   it("lets only one live session dispatch assignments and hands off on shutdown", async () => {
@@ -456,10 +453,6 @@ describe("sheet inbox polling", () => {
     const standby = harness(file, server.fetchImpl);
     await startSession(standby);
     expect(standby.sendUserMessage).not.toHaveBeenCalled();
-    expect(standby.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · standby",
-    );
     expect(server.calls).toHaveLength(callsAfterLeader);
 
     await runNextTick(standby);
@@ -472,10 +465,6 @@ describe("sheet inbox polling", () => {
     expect(standby.sendUserMessage).toHaveBeenCalledTimes(1);
     expect(String(standby.sendUserMessage.mock.calls[0]?.[0])).toContain(
       "comment_a",
-    );
-    expect(standby.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · 1 designs",
     );
   });
 
@@ -504,10 +493,6 @@ describe("sheet inbox polling", () => {
     await startSession(h);
 
     expect(h.sendUserMessage).toHaveBeenCalledTimes(1);
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · 1 designs",
-    );
     expect(JSON.parse(fs.readFileSync(leasePath, "utf8")).token).not.toBe(
       "expired",
     );
@@ -541,10 +526,6 @@ describe("sheet inbox polling", () => {
 
     expect(server.calls).toHaveLength(callsBefore);
     expect(h.sendUserMessage).toHaveBeenCalledTimes(1);
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · standby",
-    );
   });
 
   it("does not send after its lease is replaced mid-poll", async () => {
@@ -586,10 +567,6 @@ describe("sheet inbox polling", () => {
 
     expect(replaced).toBe(true);
     expect(h.sendUserMessage).not.toHaveBeenCalled();
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · standby",
-    );
   });
 
   it("retries renewal while a takeover guard is busy", async () => {
@@ -618,10 +595,6 @@ describe("sheet inbox polling", () => {
     await runNextTick(h);
 
     expect(server.calls).toHaveLength(callsBefore);
-    expect(h.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · 1 designs",
-    );
 
     fs.unlinkSync(`${leasePath}.takeover`);
     await runNextTick(h);
@@ -798,10 +771,6 @@ describe("sheet inbox polling", () => {
     });
     await startSession(other);
     expect(other.sendUserMessage).not.toHaveBeenCalled();
-    expect(other.setStatus).toHaveBeenLastCalledWith(
-      "sheet",
-      "sheet inbox on · standby",
-    );
   });
 
   it("stops polling on session shutdown", async () => {
@@ -855,13 +824,10 @@ describe("sheet inbox polling", () => {
     );
     await settle();
     await h.commands.get("sheet").handler("inbox off", h.ctx);
-    expect(h.setStatus).toHaveBeenLastCalledWith("sheet", undefined);
-    const callsAfterOff = h.setStatus.mock.calls.length;
 
     release?.();
     await settle();
 
-    expect(h.setStatus).toHaveBeenCalledTimes(callsAfterOff);
     expect(h.sendUserMessage).not.toHaveBeenCalled();
     expect(h.scheduled.every((entry) => entry.cancelled)).toBe(true);
   });
@@ -884,12 +850,10 @@ describe("sheet inbox polling", () => {
     );
     await settle();
     await h.commands.get("sheet").handler("inbox off", h.ctx);
-    const callsAfterOff = h.setStatus.mock.calls.length;
 
     fail?.(new Error("late failure"));
     await settle();
 
-    expect(h.setStatus).toHaveBeenCalledTimes(callsAfterOff);
     expect(h.scheduled.every((entry) => entry.cancelled)).toBe(true);
   });
 });
@@ -919,7 +883,6 @@ describe("/sheet command", () => {
 
     await command.handler("inbox off", h.ctx);
     expect(h.notify).toHaveBeenLastCalledWith("sheet inbox off", "info");
-    expect(h.setStatus).toHaveBeenLastCalledWith("sheet", undefined);
     const off = readSheetConfig(file, {});
     expect(off.ok).toBe(true);
     if (off.ok) expect(off.config.inbox).toBe(false);

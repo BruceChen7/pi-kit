@@ -40,7 +40,7 @@ Environment overrides for one-off runs: `SHEET_MCP_URL`, `SHEET_INBOX` (`on`/`of
 | `/sheet status`        | Show the MCP url, whether the inbox is on, and the design count or offline error. |
 | `/sheet inbox on\|off` | Start or stop polling and persist the setting in `sheet.json`.                    |
 
-The footer shows `sheet inbox on · N designs` for the designs this session is handling (or `offline` when Sheet is unreachable, and `standby` when another Pi session is receiving or no design is owned by this session). Polling backs off up to 60 seconds while offline.
+`/sheet status` shows the inbox state: the design count for the designs this session is handling, or `offline` when Sheet is unreachable, and `standby` when another Pi session is receiving or no design is owned by this session. Polling backs off up to 60 seconds while offline.
 
 ## Requirements
 

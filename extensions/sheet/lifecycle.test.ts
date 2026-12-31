@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   describeInbox,
-  footerText,
   initialInboxState,
   isCurrentRun,
   isInboxEnabled,
@@ -173,38 +172,31 @@ describe("inbox lifecycle rendering", () => {
     expect(pollDelayMs(state, 3000)).toBe(60000);
   });
 
-  it("renders footer and status text for every phase", () => {
+  it("describes every phase for status summaries", () => {
     const disabled = initialInboxState(false);
-    expect(footerText(disabled)).toBeUndefined();
     expect(describeInbox(disabled)).toBe("off");
     expect(statusSummary(disabled, "http://127.0.0.1:4100/mcp")).toBe(
       "sheet http://127.0.0.1:4100/mcp · inbox off",
     );
 
     const idle = initialInboxState(true);
-    expect(footerText(idle)).toBe("sheet inbox on · idle");
     expect(describeInbox(idle)).toBe("on · idle");
 
     const acquiring = startInbox(idle, true);
-    expect(footerText(acquiring)).toBe("sheet inbox on · connecting");
     expect(describeInbox(acquiring)).toBe("on · connecting");
 
     const standby = tickStandby(acquiring, 1);
-    expect(footerText(standby)).toBe("sheet inbox on · standby");
     expect(describeInbox(standby)).toBe(
       "on · standby (another Pi session is receiving)",
     );
 
     const connecting = tickWithLease(standby, 1, lease);
-    expect(footerText(connecting)).toBe("sheet inbox on · connecting");
     expect(describeInbox(connecting)).toBe("on · connecting");
 
     const ready = tickSucceeded(connecting, 1, 4);
-    expect(footerText(ready)).toBe("sheet inbox on · 4 designs");
     expect(statusSummary(ready, "u")).toBe("sheet u · inbox on · 4 designs");
 
     const offline = tickFailed(connecting, 1, "Sheet is not reachable");
-    expect(footerText(offline)).toBe("sheet inbox on · offline");
     expect(describeInbox(offline)).toBe(
       "on · offline (Sheet is not reachable)",
     );

@@ -123,47 +123,21 @@ export function pollDelayMs(state: InboxState, pollMs: number): number {
   return Math.min(pollMs * 2 ** Math.min(state.failures, 5), MAX_BACKOFF_MS);
 }
 
-function inboxView(state: InboxState): {
-  footer?: string;
-  describe: string;
-} {
+export function describeInbox(state: InboxState): string {
   switch (state.phase) {
     case "disabled":
-      return { describe: "off" };
+      return "off";
     case "idle":
-      return {
-        footer: "sheet inbox on · idle",
-        describe: "on · idle",
-      };
+      return "on · idle";
     case "standby":
-      return {
-        footer: "sheet inbox on · standby",
-        describe: "on · standby (another Pi session is receiving)",
-      };
+      return "on · standby (another Pi session is receiving)";
     case "connecting":
-      return {
-        footer: "sheet inbox on · connecting",
-        describe: "on · connecting",
-      };
+      return "on · connecting";
     case "ready":
-      return {
-        footer: `sheet inbox on · ${state.designs} designs`,
-        describe: `on · ${state.designs} designs`,
-      };
+      return `on · ${state.designs} designs`;
     case "offline":
-      return {
-        footer: "sheet inbox on · offline",
-        describe: `on · offline (${state.error})`,
-      };
+      return `on · offline (${state.error})`;
   }
-}
-
-export function describeInbox(state: InboxState): string {
-  return inboxView(state).describe;
-}
-
-export function footerText(state: InboxState): string | undefined {
-  return inboxView(state).footer;
 }
 
 export function statusSummary(state: InboxState, url: string): string {
